@@ -37,6 +37,7 @@
   --steady: rgba(57,135,229,0.10);
 }
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 body { margin: 0; background: var(--bg); color: var(--text); font: 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
 header { display: flex; align-items: center; gap: 12px; padding: 10px 16px; border-bottom: 1px solid var(--border); background: var(--surface); position: sticky; top: 0; z-index: 5; }
 header h1 { font-size: 15px; margin: 0; font-weight: 600; }
@@ -68,6 +69,19 @@ aside h2:first-child { margin-top: 0; }
 .case:hover { background: var(--surface-2); }
 .case .tag { font-size: 10px; color: var(--text-3); border: 1px solid var(--border); border-radius: 4px; padding: 0 4px; }
 .case.on { font-weight: 600; }
+.tag { font-size: 10px; color: var(--text-3); border: 1px solid var(--border); border-radius: 4px; padding: 0 4px; white-space: nowrap; }
+.tag.bad { color: var(--critical); border-color: var(--critical); }
+.case span, .run > summary span { white-space: nowrap; }
+.case.missing { cursor: default; color: var(--text-3); }
+.case.missing:hover { background: none; }
+.links { display: flex; gap: 10px; padding: 0 4px 4px 18px; font-size: 12px; }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+.tabs { display: flex; gap: 4px; margin-bottom: 10px; }
+.tabs button.on { background: var(--surface-2); border-color: var(--text-3); font-weight: 600; }
+tr.pick { cursor: pointer; }
+tr.pick:hover td { background: var(--surface-2); }
+tr.group td { border-top: 2px solid var(--border); }
 main { padding: 12px 16px 40px; min-width: 0; }
 .controls { display: flex; gap: 16px; flex-wrap: wrap; align-items: center; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; }
 .controls label { display: inline-flex; gap: 4px; align-items: center; color: var(--text-2); }
@@ -120,22 +134,37 @@ td .sw { display: inline-block; width: 10px; height: 10px; border-radius: 2px; m
     <div class="row"><input type="text" id="filter" placeholder="Filter runs / cases…"></div>
     <div class="row" style="margin-top:6px">
       <label><input type="checkbox" id="hidewarmup" checked> hide warm-up cases</label>
+      <label title="Runs with a case over the failure limit, or without a case the recent runs have"><input type="checkbox" id="problemsonly"> only runs with failures</label>
     </div>
     <div id="runs" style="margin-top:6px"></div>
   </aside>
   <main>
+    <div class="tabs" id="tabs">
+      <button data-mode="runs" title="One run's cases in detail">Runs</button>
+      <button data-mode="trends" title="Cases across their runs over time">Trends</button>
+      <button data-mode="compare" title="Every deployment's cases side by side">Compare</button>
+    </div>
     <div class="controls">
-      <div class="group"><span>Request</span><select id="request"></select></div>
-      <div class="group" id="pcts"><span>Percentiles</span></div>
-      <div class="group"><span>X axis</span>
+      <div class="group" data-modes="runs trends"><span>Request</span><select id="request"></select></div>
+      <div class="group" id="pcts" data-modes="runs trends"><span>Percentiles</span></div>
+      <div class="group" data-modes="runs"><span>X axis</span>
         <select id="xaxis">
           <option value="start">secs since start</option>
           <option value="steady">secs since steady start</option>
         </select>
       </div>
-      <label><input type="checkbox" id="steadyonly"> steady window only</label>
-      <label><input type="checkbox" id="logy"> log latency</label>
-      <label><input type="checkbox" id="pernode"> pool per node (single case)</label>
+      <label data-modes="runs"><input type="checkbox" id="steadyonly"> steady window only</label>
+      <label data-modes="runs trends"><input type="checkbox" id="logy"> log latency</label>
+      <label data-modes="runs"><input type="checkbox" id="pernode"> pool per node (single case)</label>
+      <div class="group" data-modes="trends compare"><span>Runs from the last</span>
+        <select id="days">
+          <option value="7">7 days</option>
+          <option value="14" selected>14 days</option>
+          <option value="30">30 days</option>
+          <option value="90">90 days</option>
+          <option value="0">all time</option>
+        </select>
+      </div>
     </div>
     <div id="content"></div>
   </main>
@@ -156,18 +185,28 @@ const S = {
   data: {},          // key -> {latency, actors, pool, poolNodes, summary, summaryAll, sandbox}
   request: null,
   pcts: [...DEFAULT_PCTS],
+  mode: "runs",      // runs | trends | compare
+  trend: [],         // [{dataset, test_case, slot}]
+  trendData: {},     // dataset|test_case|days -> {rows, runs}
+  compare: {},       // dataset|days -> rows or {error}
+  days: 14,
 };
 const key = (s) => `${s.dataset}|${s.run_id}|${s.test_case}`;
+const tkey = (t) => `${t.dataset}|${t.test_case}`;
+const WARM = /-warmup-\d+$/;
 
 // ---------- url state ----------
 function saveHash() {
   const h = new URLSearchParams();
   h.set("ds", $("dataset").value);
+  if (S.mode !== "runs") h.set("mode", S.mode);
   S.selected.forEach(s => h.append("s", key(s)));
+  S.trend.forEach(t => h.append("t", tkey(t)));
   if (S.request) h.set("req", S.request);
   h.set("p", S.pcts.join(","));
   h.set("x", $("xaxis").value);
   if ($("steadyonly").checked) h.set("steady", "1");
+  h.set("days", S.days);
   history.replaceState(null, "", "#" + h.toString());
 }
 function loadHash() {
@@ -199,6 +238,60 @@ function label(s) {
 }
 function color(s) { return css(COLORS[s.slot]); }
 function fmtWhen(iso) { if (!iso) return ""; const d = new Date(iso); return d.toLocaleString(undefined, {month:"short", day:"numeric", hour:"2-digit", minute:"2-digit"}); }
+function tlabel(t) {
+  const multiDs = new Set(S.trend.map(x => x.dataset)).size > 1;
+  return `${t.test_case}${multiDs ? " (" + shortDs(t.dataset) + ")" : ""}`;
+}
+
+// ---------- health ----------
+function limit() { return S.config.max_failure_ratio; }
+function overLimit(c) { return c.fail_ratio != null && c.fail_ratio > limit(); }
+function pctText(r) { return r == null ? "-" : `${(r * 100).toFixed(2)}%`; }
+function ratioTag(c) {
+  if (c.kind !== "locust" || c.fail_ratio == null || c.fail_ratio === 0) return "";
+  const title = `${c.failed_cycles ?? 0} of ${c.cycles ?? 0} cycles failed, ${c.failed_starts ?? 0} actors not started. `
+    + `The runner fails a case over ${pctText(limit())} unless the case sets its own limit; it also fails one on load generator exceptions, which this does not show.`;
+  return `<span class="tag ${overLimit(c) ? "bad" : ""}" title="${title}">${pctText(c.fail_ratio)}${overLimit(c) ? " failed" : ""}</span>`;
+}
+// The cases most of a dataset's 10 newest runs have. A run without one of them
+// most likely failed before it wrote any results.
+function expectedCases(runs) {
+  const recent = runs.slice(0, 10), count = {};
+  for (const r of recent) for (const t of new Set(r.cases.map(c => c.test_case).filter(t => !WARM.test(t)))) count[t] = (count[t] || 0) + 1;
+  return Object.keys(count).filter(t => count[t] >= Math.max(2, recent.length / 2));
+}
+function runHealth(run, expected, newest) {
+  const have = new Set(run.cases.map(c => c.test_case));
+  // An older run with few of them is likely a hand run of a few cases, not a failed suite.
+  const looksLikeSuite = newest || expected.filter(t => have.has(t)).length >= expected.length / 2;
+  const missing = looksLikeSuite ? expected.filter(t => !have.has(t)) : [];
+  const over = run.cases.filter(overLimit).map(c => c.test_case);
+  // The newest run's missing cases may still be running.
+  return { missing, over, newest, bad: over.length + (newest ? 0 : missing.length) };
+}
+
+// ---------- links ----------
+function bucketPath(ds) {
+  const d = S.config.datasets.find(x => x.id === ds);
+  return d && d.reports && S.config.project ? d.reports.replace(/^gs:\/\//, "") : null;
+}
+function filesUrl(ds, run_id, test_case) {
+  const p = bucketPath(ds);
+  return p ? `https://console.cloud.google.com/storage/browser/${p}/${run_id}${test_case ? "/" + test_case : ""}?project=${S.config.project}` : null;
+}
+function logsUrl(ds, run_id) {
+  const m = run_id.match(/^run-(\d{4})(\d{2})(\d{2})t(\d{2})(\d{2})(\d{2})z$/);
+  if (!bucketPath(ds) || !m) return null;
+  const t = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]);
+  const range = `${new Date(t - 3600e3).toISOString()}/${new Date(t + 12 * 3600e3).toISOString()}`;
+  const q = `resource.type="cloud_run_job"\ntextPayload:"${run_id}"`;
+  return `https://console.cloud.google.com/logs/query;query=${encodeURIComponent(q)};timeRange=${encodeURIComponent(range)}?project=${S.config.project}`;
+}
+function linksHtml(ds, run_id, test_case) {
+  const f = filesUrl(ds, run_id, test_case), l = logsUrl(ds, run_id);
+  return [f && `<a href="${f}" target="_blank" rel="noopener" title="The report files in Cloud Storage">files</a>`,
+    l && `<a href="${l}" target="_blank" rel="noopener" title="The runner's log lines for this run in Cloud Logging">logs</a>`].filter(Boolean).join(" ");
+}
 
 // ---------- sidebar ----------
 async function loadDatasets() {
@@ -236,41 +329,103 @@ function renderRuns() {
     $("runs").replaceChildren(m);
     return;
   }
-  const f = $("filter").value.trim().toLowerCase(), hideWarm = $("hidewarmup").checked;
-  const selKeys = new Set(S.selected.map(key));
+  const f = $("filter").value.trim().toLowerCase(), hideWarm = $("hidewarmup").checked, problems = $("problemsonly").checked;
+  const trends = S.mode === "trends";
+  const selKeys = new Set(trends ? S.trend.map(tkey) : S.selected.map(key));
+  const expected = expectedCases(runs);
   const html = [];
   runs.forEach((run, i) => {
-    let cases = run.cases.filter(c => !(hideWarm && /warmup/.test(c.test_case)));
-    if (f) cases = cases.filter(c => (run.run_id + " " + c.test_case).toLowerCase().includes(f));
-    if (!cases.length) return;
-    const open = i < 2 || f || cases.some(c => selKeys.has(`${ds}|${run.run_id}|${c.test_case}`));
-    html.push(`<details class="run" ${open ? "open" : ""}><summary><span>${run.run_id}</span><span class="when">${fmtWhen(run.start)}</span></summary>`);
+    const h = runHealth(run, expected, i === 0);
+    if (problems && !h.bad) return;
+    let cases = run.cases.filter(c => !(hideWarm && WARM.test(c.test_case)));
+    let missing = h.missing;
+    if (f) {
+      const hit = (t) => (run.run_id + " " + t).toLowerCase().includes(f);
+      cases = cases.filter(c => hit(c.test_case));
+      missing = missing.filter(hit);
+    }
+    if (!cases.length && !missing.length) return;
+    const caseKey = (c) => trends ? `${ds}|${c.test_case}` : `${ds}|${run.run_id}|${c.test_case}`;
+    const open = i < 2 || f || problems || cases.some(c => selKeys.has(caseKey(c)));
+    const badge = h.bad ? `<span class="tag bad" title="${[...h.over.map(t => t + ": over the failure limit"), ...(h.newest ? [] : h.missing.map(t => t + ": no results"))].join("\n")}">${h.bad} failed</span>`
+      : (h.newest && h.missing.length ? `<span class="tag" title="This run has no results yet for ${h.missing.join(", ")}. It may still be running.">${h.missing.length} pending</span>` : "");
+    html.push(`<details class="run" ${open ? "open" : ""}><summary><span>${run.run_id}</span>${badge}<span class="when">${fmtWhen(run.start)}</span></summary>`);
+    const links = linksHtml(ds, run.run_id);
+    if (links) html.push(`<div class="links">${links}</div>`);
     for (const c of cases) {
-      const k = `${ds}|${run.run_id}|${c.test_case}`, on = selKeys.has(k);
-      const s = S.selected.find(x => key(x) === k);
-      html.push(`<div class="case ${on ? "on" : ""}" data-k="${encodeURIComponent(k)}">
+      const k = caseKey(c), on = selKeys.has(k);
+      const s = trends ? S.trend.find(x => tkey(x) === k) : S.selected.find(x => key(x) === k);
+      html.push(`<div class="case ${on ? "on" : ""}" data-k="${encodeURIComponent(`${ds}|${run.run_id}|${c.test_case}`)}">
         <span class="sw" style="width:10px;height:10px;border-radius:2px;flex:none;background:${on ? color(s) : "transparent"};border:1px solid ${on ? "transparent" : "var(--border)"}"></span>
         <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis">${c.test_case}</span>
-        ${c.kind === "sandbox" ? `<span class="tag">sandbox</span>` : ""}</div>`);
+        ${ratioTag(c)}${c.kind === "sandbox" ? `<span class="tag">sandbox</span>` : ""}</div>`);
+    }
+    for (const t of missing) {
+      const title = h.newest ? "No results yet: still running, or it failed before writing any." : "No results: the case most likely failed before writing any. The run's logs say why.";
+      html.push(`<div class="case missing" title="${title}"><span style="width:10px;flex:none"></span>
+        <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis">${t}</span>
+        <span class="tag ${h.newest ? "" : "bad"}">${h.newest ? "no results yet" : "no results"}</span></div>`);
     }
     html.push(`</details>`);
   });
-  $("runs").innerHTML = html.join("") || `<div class="empty">No runs.</div>`;
+  $("runs").innerHTML = html.join("") || `<div class="empty">${problems ? "No runs with failures." : "No runs."}</div>`;
 }
 function renderSelected() {
+  if (S.mode === "trends") {
+    $("selcount").textContent = S.trend.length ? `${S.trend.length}/${MAX_SEL}` : "";
+    $("selected").innerHTML = S.trend.length ? S.trend.map((t, i) => `
+      <div class="sel"><span class="sw" style="background:${color(t)}"></span>
+        <span class="lbl" title="${tkey(t)}">${t.test_case}<small>every run in ${shortDs(t.dataset)}</small></span>
+        <button data-t="${i}" title="Remove">x</button></div>`).join("")
+      : `<div class="empty">Click cases below to follow them across their runs, or pick a row in Compare.</div>`;
+    return;
+  }
   $("selcount").textContent = S.selected.length ? `${S.selected.length}/${MAX_SEL}` : "";
-  $("selected").innerHTML = S.selected.length ? S.selected.map((s, i) => `
+  $("selected").innerHTML = S.selected.length ? S.selected.map((s, i) => {
+    const f = filesUrl(s.dataset, s.run_id, s.test_case);
+    return `
     <div class="sel"><span class="sw" style="background:${color(s)}"></span>
-      <span class="lbl" title="${key(s)}">${s.test_case}<small>${s.run_id} · ${shortDs(s.dataset)}</small></span>
-      <button data-i="${i}" title="Remove">×</button></div>`).join("")
+      <span class="lbl" title="${key(s)}">${s.test_case}<small>${s.run_id} - ${shortDs(s.dataset)}${f ? ` - <a href="${f}" target="_blank" rel="noopener">files</a>` : ""}</small></span>
+      <button data-i="${i}" title="Remove">x</button></div>`;
+  }).join("")
     : `<div class="empty">Click cases below to add them. Pick several to compare.</div>`;
 }
 function findCase(ds, run_id, test_case) {
   const run = (S.runs[ds] || []).find(r => r.run_id === run_id);
   return run && run.cases.find(c => c.test_case === test_case);
 }
-function nextSlot() { const used = new Set(S.selected.map(s => s.slot)); for (let i = 0; i < MAX_SEL; i++) if (!used.has(i)) return i; return -1; }
+function nextSlot(list = S.selected) { const used = new Set(list.map(s => s.slot)); for (let i = 0; i < MAX_SEL; i++) if (!used.has(i)) return i; return -1; }
+function toggleTrend(dataset, test_case) {
+  const i = S.trend.findIndex(t => t.dataset === dataset && t.test_case === test_case);
+  if (i >= 0) S.trend.splice(i, 1);
+  else if (S.trend.length >= MAX_SEL) { setStatus(`At most ${MAX_SEL} cases at once`, true); return; }
+  else S.trend.push({ dataset, test_case, slot: nextSlot(S.trend) });
+  renderSelected(); renderRuns(); saveHash(); refresh();
+}
+function setMode(m) {
+  S.mode = m;
+  document.querySelectorAll("#tabs button").forEach(b => b.classList.toggle("on", b.dataset.mode === m));
+  document.querySelectorAll(".controls [data-modes]").forEach(el => el.hidden = !el.dataset.modes.split(" ").includes(m));
+  $("content").dataset.sig = "";
+  renderSelected(); renderRuns(); saveHash(); refresh();
+}
+async function openCase(dataset, run_id, test_case) {
+  if ($("dataset").value !== dataset) { $("dataset").value = dataset; await loadRuns(dataset); }
+  S.mode = "runs";
+  if (!S.selected.some(s => key(s) === `${dataset}|${run_id}|${test_case}`)) {
+    const c = findCase(dataset, run_id, test_case);
+    if (c && S.selected.length < MAX_SEL) S.selected.push({ dataset, run_id, test_case, kind: c.kind, requests: c.requests || [], start: c.start, end: c.end, slot: nextSlot() });
+  }
+  setMode("runs");
+}
+function refresh() { return S.mode === "trends" ? refreshTrends() : S.mode === "compare" ? refreshCompare() : refreshCharts(); }
 async function toggle(k) {
+  if (S.mode !== "runs") {
+    const [dataset, , test_case] = k.split("|");
+    if (S.mode === "trends") return toggleTrend(dataset, test_case);
+    S.mode = "runs";
+    setMode("runs");
+  }
   const i = S.selected.findIndex(s => key(s) === k);
   if (i >= 0) S.selected.splice(i, 1);
   else {
@@ -539,22 +694,165 @@ function drawSandbox(sandbox, D) {
   if (el) el.innerHTML = h.join("");
 }
 
+// ---------- trends ----------
+async function ensureTrend(t) {
+  // The promise, so a second refresh while one loads waits for it.
+  const k = `${tkey(t)}|${S.days}`;
+  if (!S.trendData[k]) S.trendData[k] = api("/api/trend", { dataset: t.dataset, test_case: t.test_case, days: S.days })
+    .catch(e => { delete S.trendData[k]; throw e; });
+  return S.trendData[k];
+}
+function median(v) {
+  const a = v.filter(x => x != null).sort((x, y) => x - y);
+  if (!a.length) return null;
+  const m = Math.floor(a.length / 2);
+  return a.length % 2 ? a[m] : (a[m - 1] + a[m]) / 2;
+}
+function bindClick(id, fn) {
+  const el = $(id);
+  if (el && !el._clickBound) { el.on("plotly_click", fn); el._clickBound = true; }
+}
+async function refreshTrends() {
+  if (!S.trend.length) {
+    $("content").innerHTML = `<div class="hint">Click cases in the runs list to follow them across their runs, or pick a row in Compare.</div>`;
+    $("content").dataset.sig = "";
+    return;
+  }
+  const sig = [`<div class="grid">`,
+    card("t-lat", `${S.request || "Request"} latency per run`, "Steady window of each run, ms. Click a point to open that run.", true),
+    card("t-fail", "Failed cycles per run", `% of the run's cycles, as the runner counts them. Dashed: its default ${pctText(limit())} limit.`),
+    card("t-thr", `${S.request || "Request"} throughput per run`, "Steady window, requests/s"),
+    `<div class="card wide"><h3>Latest run against the period</h3><div class="sub">Steady ${S.request || ""} latency, ms. Change is the latest run against the median of the period; red = slower by 10% or more.</div><div class="tablewrap" id="t-tab"><div class="empty">Loading...</div></div></div>`,
+    `</div>`].join("");
+  if ($("content").dataset.sig !== sig) { $("content").innerHTML = sig; $("content").dataset.sig = sig; }
+
+  let datas;
+  try { datas = await Promise.all(S.trend.map(ensureTrend)); } catch (e) { return; }
+  if (S.mode !== "trends") return;
+  const reqs = [...new Set(datas.flatMap(d => d.rows.map(r => r.name)))].sort();
+  const before = S.request;
+  if (!S.request || !reqs.includes(S.request)) S.request = ["TTFI", "CycleTime", "Resume"].find(r => reqs.includes(r)) || reqs[0] || null;
+  $("request").innerHTML = reqs.map(r => `<option ${r === S.request ? "selected" : ""}>${r}</option>`).join("");
+  document.querySelectorAll("#pcts input").forEach(i => i.checked = S.pcts.includes(i.value));
+  if (S.request !== before) { saveHash(); $("content").dataset.sig = ""; return refreshTrends(); }
+
+  const single = S.trend.length === 1;
+  const pcts = S.config.percentiles.filter(p => S.pcts.includes(p));
+  const lat = [], fail = [], thr = [], tab = [];
+  S.trend.forEach((t, ti) => {
+    const d = datas[ti], c = color(t), name = tlabel(t);
+    const rows = d.rows.filter(r => r.name === S.request);
+    const x = rows.map(r => r.start), cd = rows.map(r => [t.dataset, r.run_id, t.test_case]);
+    const hover = (what) => `%{y:,.4~r}<br>%{customdata[1]}<extra>${name} - ${what}</extra>`;
+    pcts.forEach((p, i) => lat.push({ type: "scatter", mode: "lines+markers", x, y: rows.map(r => r[p]), customdata: cd,
+      name: single ? PCTL(p) : name, legendgroup: single ? p : tkey(t), showlegend: single || i === 0,
+      line: { color: single ? css(COLORS[i % COLORS.length]) : c, width: 2, dash: single ? "solid" : DASHES[i % DASHES.length] },
+      marker: { size: 5 }, hovertemplate: hover(PCTL(p)) }));
+    thr.push({ type: "scatter", mode: "lines+markers", x, y: rows.map(r => r.requests_per_sec), customdata: cd, name,
+      line: { color: c, width: 2 }, marker: { size: 5 }, hovertemplate: hover("req/s") });
+    const runs = d.runs.filter(r => r.fail_ratio != null);
+    fail.push({ type: "scatter", mode: "lines+markers", x: runs.map(r => r.start), y: runs.map(r => r.fail_ratio * 100),
+      customdata: runs.map(r => [t.dataset, r.run_id, t.test_case]), name, line: { color: c, width: 1 },
+      marker: { size: runs.map(r => r.fail_ratio > limit() ? 9 : 5), color: runs.map(r => r.fail_ratio > limit() ? css("--critical") : c) },
+      hovertemplate: `%{y:.2f}%<br>%{customdata[1]}<extra>${name}</extra>` });
+    const last = rows[rows.length - 1];
+    const row = { t, runs: d.runs.length, over: d.runs.filter(r => r.fail_ratio > limit()).length, last };
+    for (const p of ["p50_ms", "p99_ms"]) row[p] = { med: median(rows.map(r => r[p])), last: last ? last[p] : null };
+    tab.push(row);
+  });
+  const dateX = { xaxis: { type: "date", gridcolor: css("--grid"), linecolor: css("--border") }, hovermode: "closest" };
+  const latLayout = baseLayout("ms", dateX);
+  if ($("logy").checked) latLayout.yaxis = { ...latLayout.yaxis, type: "log", rangemode: undefined, title: { text: "ms (log)", font: { size: 11 } } };
+  plot("t-lat", lat, latLayout);
+  plot("t-thr", thr, baseLayout("requests/s", dateX));
+  plot("t-fail", fail, baseLayout("% failed", Object.assign({}, dateX, { shapes: [{ type: "line", xref: "paper", x0: 0, x1: 1, y0: limit() * 100, y1: limit() * 100, line: { color: css("--critical"), dash: "dash", width: 1 } }] })));
+  const open = (ev) => { const p = ev.points && ev.points[0]; if (p && p.customdata) openCase(...p.customdata); };
+  ["t-lat", "t-thr", "t-fail"].forEach(id => bindClick(id, open));
+
+  const change = (v) => {
+    if (v.med == null || v.last == null || !v.med) return "-";
+    const pct = (v.last - v.med) / v.med * 100;
+    return `<span class="${pct >= 10 ? "delta-up" : pct <= -10 ? "delta-down" : ""}">${pct > 0 ? "+" : ""}${pct.toFixed(1)}%</span>`;
+  };
+  const h = [`<table><thead><tr><th>case</th><th>runs</th><th>over limit</th><th>p50 median</th><th>p50 latest</th><th>p50 change</th><th>p99 median</th><th>p99 latest</th><th>p99 change</th><th>latest run</th></tr></thead><tbody>`];
+  for (const r of tab) h.push(`<tr><td><span class="sw" style="background:${color(r.t)}"></span>${tlabel(r.t)}</td><td>${r.runs}</td>
+    <td>${r.over ? `<span class="delta-up">${r.over}</span>` : 0}</td>
+    <td>${fmt(r.p50_ms.med, 0)}</td><td>${fmt(r.p50_ms.last, 0)}</td><td>${change(r.p50_ms)}</td>
+    <td>${fmt(r.p99_ms.med, 0)}</td><td>${fmt(r.p99_ms.last, 0)}</td><td>${change(r.p99_ms)}</td>
+    <td>${r.last ? r.last.run_id : "-"}</td></tr>`);
+  h.push(`</tbody></table>`);
+  const el = $("t-tab");
+  if (el) el.innerHTML = h.join("");
+}
+
+// ---------- compare ----------
+async function refreshCompare() {
+  const reqs = S.config.compare_requests;
+  const sig = `<div class="grid"><div class="card wide"><h3>Deployments side by side</h3><div class="sub">Runs from the last ${S.days ? S.days + " days" : "of all time"}. Per case and deployment: runs with results, runs over the runner's default ${pctText(limit())} failure limit, the worst run's failed share, and each request's steady p50 / p99 as the median across runs, in ms. Click a row to see its trend.</div><div class="tablewrap" id="t-cmp" style="max-height:none"><div class="empty">Loading...</div></div></div></div>`;
+  if ($("content").dataset.sig !== sig) { $("content").innerHTML = sig; $("content").dataset.sig = sig; }
+  const dss = S.config.datasets.map(d => d.id);
+  const results = await Promise.all(dss.map(async ds => {
+    const k = `${ds}|${S.days}`;
+    if (!S.compare[k]) S.compare[k] = api("/api/compare", { dataset: ds, days: S.days });
+    try { return { ds, rows: await S.compare[k] }; }
+    catch (e) { delete S.compare[k]; return { ds, error: e.message }; }
+  }));
+  if (S.mode !== "compare") return;
+  const rows = results.flatMap(r => (r.rows || []).map(x => ({ ...x, ds: r.ds })));
+  rows.sort((a, b) => a.test_case.localeCompare(b.test_case) || a.ds.localeCompare(b.ds));
+  const h = [`<table><thead><tr><th>case</th><th>deployment</th><th>runs</th><th>over limit</th><th>worst</th>${reqs.map(q => `<th>${q} p50</th><th>${q} p99</th>`).join("")}<th>latest run</th></tr></thead><tbody>`];
+  let prev = null;
+  for (const r of rows) {
+    const first = r.test_case !== prev; prev = r.test_case;
+    h.push(`<tr class="pick ${first ? "group" : ""}" data-t="${encodeURIComponent(r.ds + "|" + r.test_case)}" title="Show ${r.test_case} in ${shortDs(r.ds)} over time">
+      <td>${first ? `<b>${r.test_case}</b>` : ""}</td><td>${r.ds === "local" ? "local" : shortDs(r.ds)}</td><td>${r.runs}</td>
+      <td>${r.over_limit ? `<span class="delta-up">${r.over_limit}</span>` : 0}</td>
+      <td>${r.worst_ratio == null ? "-" : `<span class="${r.worst_ratio > limit() ? "delta-up" : ""}">${pctText(r.worst_ratio)}</span>`}</td>
+      ${reqs.map(q => { const v = r.requests[q]; return `<td>${v ? fmt(v.p50, 0) : "-"}</td><td>${v ? fmt(v.p99, 0) : "-"}</td>`; }).join("")}
+      <td title="${r.last_run}">${fmtWhen(r.last)}</td></tr>`);
+  }
+  if (!rows.length) h.push(`<tr><td colspan="${6 + reqs.length * 2}" class="empty">No locust runs in this period.</td></tr>`);
+  h.push(`</tbody></table>`);
+  const errs = results.filter(r => r.error);
+  if (errs.length) h.push(`<div class="empty">Could not read ${errs.map(e => `${e.ds} (${e.error})`).join("; ")}.</div>`);
+  const el = $("t-cmp");
+  if (el) el.innerHTML = h.join("");
+}
+
 // ---------- events ----------
 $("runs").addEventListener("click", (e) => { const c = e.target.closest(".case"); if (c) toggle(decodeURIComponent(c.dataset.k)); });
-$("selected").addEventListener("click", (e) => { const b = e.target.closest("button[data-i]"); if (b) toggle(key(S.selected[+b.dataset.i])); });
-$("clear").onclick = () => { S.selected = []; renderSelected(); renderRuns(); saveHash(); refreshCharts(); };
+$("selected").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-i]");
+  if (b) return toggle(key(S.selected[+b.dataset.i]));
+  const t = e.target.closest("button[data-t]");
+  if (t) { const x = S.trend[+t.dataset.t]; toggleTrend(x.dataset, x.test_case); }
+});
+$("clear").onclick = () => { if (S.mode === "trends") S.trend = []; else S.selected = []; renderSelected(); renderRuns(); saveHash(); refresh(); };
 $("dataset").onchange = () => { saveHash(); loadRuns($("dataset").value); };
 $("filter").oninput = renderRuns;
 $("hidewarmup").onchange = renderRuns;
-$("request").onchange = () => { S.request = $("request").value; saveHash(); refreshCharts(); };
-$("pcts").addEventListener("change", () => { S.pcts = [...document.querySelectorAll("#pcts input:checked")].map(i => i.value); saveHash(); refreshCharts(); });
-for (const id of ["xaxis", "steadyonly", "pernode", "logy"]) $(id).onchange = () => { saveHash(); refreshCharts(); };
-$("refresh").onclick = async () => { await api("/api/refresh"); S.runs = {}; S.runErr = {}; S.data = {}; await loadRuns($("dataset").value); refreshCharts(); };
+$("problemsonly").onchange = renderRuns;
+$("tabs").addEventListener("click", (e) => { const b = e.target.closest("button[data-mode]"); if (b && b.dataset.mode !== S.mode) setMode(b.dataset.mode); });
+$("content").addEventListener("click", (e) => {
+  const r = e.target.closest("tr.pick[data-t]");
+  if (!r) return;
+  const [dataset, test_case] = decodeURIComponent(r.dataset.t).split("|");
+  if (!S.trend.some(t => t.dataset === dataset && t.test_case === test_case)) {
+    if (S.trend.length >= MAX_SEL) { setStatus(`At most ${MAX_SEL} cases at once`, true); return; }
+    S.trend.push({ dataset, test_case, slot: nextSlot(S.trend) });
+  }
+  setMode("trends");
+});
+$("days").onchange = () => { S.days = +$("days").value; saveHash(); refresh(); };
+$("request").onchange = () => { S.request = $("request").value; saveHash(); refresh(); };
+$("pcts").addEventListener("change", () => { S.pcts = [...document.querySelectorAll("#pcts input:checked")].map(i => i.value); saveHash(); refresh(); });
+for (const id of ["xaxis", "steadyonly", "pernode", "logy"]) $(id).onchange = () => { saveHash(); refresh(); };
+$("refresh").onclick = async () => { await api("/api/refresh"); S.runs = {}; S.runErr = {}; S.data = {}; S.trendData = {}; S.compare = {}; await loadRuns($("dataset").value); refresh(); };
 $("theme").onclick = () => {
   const dark = document.documentElement.dataset.theme ? document.documentElement.dataset.theme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
   document.documentElement.dataset.theme = dark ? "light" : "dark";
   try { localStorage.setItem("theme", document.documentElement.dataset.theme); } catch {}
-  $("content").dataset.sig = ""; renderSelected(); renderRuns(); refreshCharts();
+  $("content").dataset.sig = ""; renderSelected(); renderRuns(); refresh();
 };
 
 (async function init() {
@@ -568,6 +866,11 @@ $("theme").onclick = () => {
   if (h.get("req")) S.request = h.get("req");
   if (h.get("x")) $("xaxis").value = h.get("x");
   $("steadyonly").checked = h.get("steady") === "1";
+  if (["7", "14", "30", "90", "0"].includes(h.get("days"))) { S.days = +h.get("days"); $("days").value = h.get("days"); }
+  for (const k of h.getAll("t")) {
+    const [d, test_case] = k.split("|");
+    if (ids.includes(d) && test_case && S.trend.length < MAX_SEL) S.trend.push({ dataset: d, test_case, slot: nextSlot(S.trend) });
+  }
   await loadRuns(ds);
   for (const k of h.getAll("s")) {
     const [d] = k.split("|");
@@ -580,8 +883,7 @@ $("theme").onclick = () => {
     const c = findCase(d, run_id, test_case);
     if (c && S.selected.length < MAX_SEL) S.selected.push({ dataset: d, run_id, test_case, kind: c.kind, requests: c.requests || [], start: c.start, end: c.end, slot: nextSlot() });
   }
-  renderSelected(); renderRuns();
-  refreshCharts();
+  setMode(["trends", "compare"].includes(h.get("mode")) ? h.get("mode") : "runs");
 })();
 </script>
 </body>
