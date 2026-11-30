@@ -29,5 +29,13 @@
     "description": "The actor the sweperf workloads drive: replay.py and traces/ for all tasks.",
     "dockerfile": "benchmarking/workloads/images/sweperf/Dockerfile",
     "context": "benchmarking/workloads/images/sweperf"
+  },
+  "swebench-loader": {
+    "description": "The simulated RL trainer / SWE-bench benchmark loader.",
+    "dockerfile": "benchmarking/workloads/images/swebench-loader/Dockerfile",
+    "context": "benchmarking/workloads/images/swebench-loader",
+    "build_contexts": {
+      "env": "dependency-repos/sandboxenv-rl"
+    }
   }
 }

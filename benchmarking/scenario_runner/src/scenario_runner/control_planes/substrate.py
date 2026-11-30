@@ -205,8 +205,11 @@ def install_once(cluster: Cluster, microvm: bool) -> None:
     cluster.get_credentials()
     env = install_env(cluster)
     log(f"substrate: installing on cluster {cluster.name}")
-    # The benchmark's pods call ateapi and atenet-router as this identity.
-    runner = f"spiffe://cluster.local/ns/{RUNNER_NAMESPACE}/sa/{cluster.runner_ksa}"
+    # The benchmark's pods and ate-env-api call ateapi and atenet-router as these identities.
+    runner = (
+        f"spiffe://cluster.local/ns/{RUNNER_NAMESPACE}/sa/{cluster.runner_ksa},"
+        f"spiffe://cluster.local/ns/ate-env/sa/ate-env-api"
+    )
     ate_setup = [
         "deploy",
         "ate-system",

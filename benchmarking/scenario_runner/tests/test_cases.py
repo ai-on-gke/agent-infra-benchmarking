@@ -26,7 +26,7 @@ import yaml
 from unittest import mock
 
 from scenario_runner import benchmarks
-from scenario_runner.benchmarks import locust, sandbox_benchmark
+from scenario_runner.benchmarks import locust, sandbox_benchmark, swebench
 from scenario_runner.infra.cluster_configs import CommonCluster, DummyCluster, MockLlmCluster
 from scenario_runner.scenarios.bare_metal import Settings, with_bare_metal
 from scenario_runner.scenarios.file import SCENARIOS_FILE, load_scenarios
@@ -292,6 +292,50 @@ class CaseChecks(unittest.TestCase):
         self.assertIn("--sweperf-template=sweperf-astropy-7336", worker)
         self.assertIn("--sweperf-total-steps=21", worker)
         self.assertIn("--sweperf-num-cycles=4", worker)
+
+    def test_swebench_check_case_and_args(self):
+        case = {
+            "type": "swebench",
+            "swebench": {
+                "install": {"substrate": {"sandbox-class": "gvisor"}},
+                "mode": "eval",
+                "images": 5,
+                "width": 5,
+                "trajectory": "swebench-gold",
+            },
+        }
+        checked = swebench.check_case("swe-test", case, deploy_workloads=True)["swebench"]
+        self.assertEqual(checked["mode"], "eval")
+        self.assertEqual(checked["images"], 5)
+        self.assertEqual(checked["width"], 5)
+        args = swebench.build_loader_args(checked, "swe-test")
+        self.assertIn("-mode=eval", args)
+        self.assertIn("-images=5", args)
+        self.assertIn("-width=5", args)
+        self.assertIn("-run-id=swe-test", args)
+
+    def test_swebench_steps_args(self):
+        case = {
+            "type": "swebench",
+            "swebench": {
+                "install": {"substrate": {"sandbox-class": "gvisor"}},
+                "mode": "steps",
+                "strategy": "pipelined",
+                "window-size": 8,
+                "steps": 4,
+                "rollouts": 2,
+                "park": "suspend",
+            },
+        }
+        checked = swebench.check_case("swe-steps-test", case, deploy_workloads=True)["swebench"]
+        self.assertEqual(checked["strategy"], "pipelined")
+        args = swebench.build_loader_args(checked, "swe-steps-test")
+        self.assertIn("-mode=steps", args)
+        self.assertIn("-strategy=pipelined", args)
+        self.assertIn("-window-size=8", args)
+        self.assertIn("-steps=1", args)
+        self.assertIn("-rollouts=2", args)
+        self.assertNotIn("-park=", " ".join(args))
 
     def test_flags(self):
         self.assertEqual(locust.flags({"a": True, "b": 2, "c": "x", "d": False}), ["--a", "--b=2", "--c=x", "--d=false"])
