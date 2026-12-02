@@ -547,6 +547,51 @@ cases:
       width: 10
       trajectory: workload-file-read-one
 
+  # Full-scale production evaluation across all 445 images distributed across 20 nodes.
+  swebench-verified-eval:
+    repeats:
+      count: 1
+    swebench:
+      install:
+        substrate:
+          sandbox-class: gvisor
+      infra:
+        cluster:
+          sandboxed-nodes: 20
+          sandboxed-disk-size-gb: 200
+      mode: eval
+      dataset: /app/data/swebench-verified.jsonl
+      images: 500      # 445 images after offline exclusions
+      tasks-per-image: 1
+      width: 50
+      workers:
+        count: 20
+      trajectory: workload-file-read-one
+
+  # Full-scale production pipelined warm-pool sweep across all 445 images distributed across 20 nodes.
+  swebench-verified-steps:
+    repeats:
+      count: 1
+    swebench:
+      install:
+        substrate:
+          sandbox-class: gvisor
+      infra:
+        cluster:
+          sandboxed-nodes: 20
+          sandboxed-disk-size-gb: 200
+      mode: steps
+      dataset: /app/data/swebench-verified.jsonl
+      strategy: pipelined
+      window-size: 16
+      images: 500      # 445 images after offline exclusions
+      rollouts: 1
+      steps: 1
+      width: 50
+      workers:
+        count: 20
+      trajectory: workload-file-read-one
+
   # 100 workers on 10 nodes, suspended between instructions, at 100, 250 and
   # 500 VUs, the variants named for their actors per node, against a baseline
   # of 100 that never suspend. The density user class paces each actor to be
