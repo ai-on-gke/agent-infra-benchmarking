@@ -508,45 +508,6 @@ cases:
       width: 4
       trajectory: workload-file-read-one
 
-  # Benchmark across all images currently mirrored into Google Artifact Registry (guaranteed zero Docker Hub pulls).
-  swebench-mirrored-eval:
-    repeats:
-      warmups: 0
-    swebench:
-      install:
-        substrate:
-          sandbox-class: gvisor
-      infra:
-        cluster:
-          sandboxed-nodes: 1
-      mode: eval
-      dataset: /app/data/swebench-mirrored.jsonl
-      images: 0      # 0 = run all currently mirrored images
-      tasks-per-image: 1
-      width: 10
-      trajectory: workload-file-read-one
-
-  # Pipelined warm-pool sweep across all currently mirrored images.
-  swebench-mirrored-steps:
-    repeats:
-      warmups: 0
-    swebench:
-      install:
-        substrate:
-          sandbox-class: gvisor
-      infra:
-        cluster:
-          sandboxed-nodes: 1
-      mode: steps
-      dataset: /app/data/swebench-mirrored.jsonl
-      strategy: pipelined
-      window-size: 4
-      images: 0      # 0 = run all currently mirrored images
-      rollouts: 1
-      steps: 1
-      width: 10
-      trajectory: workload-file-read-one
-
   # Full-scale production evaluation across all 445 images distributed across 20 nodes.
   swebench-verified-eval:
     repeats:
