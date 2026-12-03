@@ -448,6 +448,111 @@ cases:
         workload-name: glutton
         workload-template: glutton
 
+  # sweperf replaying SWE-bench tasks on substrate gvisor and microvm.
+  "sweperf-{task}-substrate-{sandbox-class}":
+    repeats:
+      count: 1
+    locust:
+      user-class: sweperf
+      install:
+        substrate:
+          sandbox-class: "{sandbox-class}"
+      infra:
+        cluster:
+          sandboxed-nodes: 3
+          nested-virtualization: "{nested-virtualization}"
+      workers:
+        count: 10
+      actor-memory: 4Gi
+      master:
+        run-time: 5m
+        users: 10
+        spawn-rate: 10
+        warm-up: 10s
+      worker:
+        sweperf-template: "sweperf-{task}"
+        sweperf-total-steps: "{steps}"
+        sweperf-num-cycles: 4
+        sweperf-poll-interval-ms: 100
+    parameters:
+      class:
+      - sandbox-class: gvisor
+      - sandbox-class: microvm
+        nested-virtualization: true
+      task:
+      - task: astropy-7336
+        steps: 21
+      - task: django-11099
+        steps: 15
+      - task: matplotlib-20826
+        steps: 49
+      - task: sphinx-8638
+        steps: 64
+      - task: sympy-13647
+        steps: 33
+
+  # Simulated RL trainer benchmark using swebench-loader in eval mode (smoke run, 4 tasks).
+  swebench-smoke:
+    repeats:
+      warmups: 0
+    swebench:
+      install:
+        substrate:
+          sandbox-class: gvisor
+      infra:
+        cluster:
+          sandboxed-nodes: 1
+      mode: eval
+      images: 4
+      tasks-per-image: 1
+      width: 4
+      trajectory: workload-file-read-one
+
+  # Full-scale production evaluation across all 445 images distributed across 20 nodes.
+  swebench-verified-eval:
+    repeats:
+      count: 1
+    swebench:
+      install:
+        substrate:
+          sandbox-class: gvisor
+      infra:
+        cluster:
+          sandboxed-nodes: 20
+          sandboxed-disk-size-gb: 200
+      mode: eval
+      dataset: /app/data/swebench-verified.jsonl
+      images: 500      # 445 images after offline exclusions
+      tasks-per-image: 1
+      width: 50
+      workers:
+        count: 20
+      trajectory: workload-file-read-one
+
+  # Full-scale production pipelined warm-pool sweep across all 445 images distributed across 20 nodes.
+  swebench-verified-steps:
+    repeats:
+      count: 1
+    swebench:
+      install:
+        substrate:
+          sandbox-class: gvisor
+      infra:
+        cluster:
+          sandboxed-nodes: 20
+          sandboxed-disk-size-gb: 200
+      mode: steps
+      dataset: /app/data/swebench-verified.jsonl
+      strategy: pipelined
+      window-size: 16
+      images: 500      # 445 images after offline exclusions
+      rollouts: 1
+      steps: 1
+      width: 50
+      workers:
+        count: 20
+      trajectory: workload-file-read-one
+
   # 100 workers on 10 nodes, suspended between instructions, at 100, 250 and
   # 500 VUs, the variants named for their actors per node, against a baseline
   # of 100 that never suspend. The density user class paces each actor to be
