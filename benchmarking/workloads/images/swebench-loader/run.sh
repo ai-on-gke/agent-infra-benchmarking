@@ -16,7 +16,7 @@
 set -e
 
 echo "=== swebench-loader runner starting ==="
-echo "Arguments: $@"
+echo "Arguments: $*"
 
 # Execute swebench-loader run
 RUN_STATUS=0
