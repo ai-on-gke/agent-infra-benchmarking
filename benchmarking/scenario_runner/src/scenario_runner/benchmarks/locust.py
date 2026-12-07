@@ -13,7 +13,8 @@
 # limitations under the License.
 
 """Runs a case of type locust as the locust master and boomer worker Jobs of
-locust/manifests/, on a worker pool and workload deployed for it, and waits
+locust/manifests/, on a worker pool and workload deployed for it, or on a
+cloud provider of PROVIDER_KEYS that its worker's `provider` names, and waits
 for both. Every key of the case's `locust.master` and `locust.worker` becomes
 `--key=value` on that process, or `--key` for true."""
 
@@ -21,8 +22,12 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import subprocess
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from datetime import datetime, timezone
 from string import Template
 from typing import Callable
@@ -93,6 +98,16 @@ WORKER_LIMITS = ("cpu", "memory")
 WORKER_RESERVED_MIB = 64
 # The images.json files of the images a run pulls.
 IMAGE_FILES = [images.LOCUST_IMAGES, images.WORKLOADS_IMAGES]
+# The cloud providers a case's `worker.provider` may name, and the API keys
+# each needs, read from the scenario-runner's environment and handed to the
+# worker in the Secret PROVIDER_SECRET; have to match worker-job.yaml's env.
+PROVIDER_KEYS = {"e2b": ("E2B_API_KEY",)}
+PROVIDER_SECRET = "boomer-worker-providers"
+# The worker's --e2b-api-url default.
+E2B_API_URL = "https://api.e2b.app"
+# What only a case on a control plane may state: its sandboxes are the cloud
+# provider's, sized by the worker's flags.
+CONTROL_PLANE_KEYS = {INSTALL, "workers", "actor-memory", "recording"}
 
 
 class LocustError(RuntimeError):
@@ -119,6 +134,13 @@ def user_classes() -> list[str]:
     return sorted(path.stem for path in LOCUSTFILES_DIR.glob("*.py") if not path.name.startswith("_"))
 
 
+def provider_name(case: dict) -> str | None:
+    """The cloud provider the case's worker names, or else the control plane it
+    installs; None for neither."""
+    worker = case[TYPE].get("worker") or {}
+    return worker.get("provider") if worker.get("provider") in PROVIDER_KEYS else control_plane(case)
+
+
 def flag_value(value: object) -> str:
     # As jq's string interpolation spells it: false, null, compact JSON.
     return value if isinstance(value, str) else json.dumps(value, separators=(",", ":"))
@@ -138,27 +160,19 @@ def check_case(name: str, case: dict, deploy_workloads: bool) -> dict:
     unknown = options.keys() - KEYS
     if unknown:
         raise ValueError(f"case {name}'s `{TYPE}` has unknown {', '.join(sorted(unknown))}")
-    if control_plane(case) is None:
-        raise ValueError(f"case {name}'s `{TYPE}.{INSTALL}` must name {SUBSTRATE} or {AGENT_SANDBOX}, which run it")
-    user_class = options.get("user-class", DEFAULT_USER_CLASS)
-    if user_class not in user_classes():
-        raise ValueError(
-            f"case {name}'s `{TYPE}.user-class` must be one the master has a locustfile for,"
-            f" {' or '.join(user_classes())}, got {user_class!r}"
-        )
-    master, worker = options.get("master"), options.get("worker")
+    worker = options.get("worker")
     if worker is None:
         worker = {}
-    if not isinstance(master, dict) or not isinstance(worker, dict):
-        raise ValueError(f"case {name}'s `{TYPE}.master` and `{TYPE}.worker` must be mappings of flags")
-    if "run-time" not in master or "users" not in master:
-        raise ValueError(f"case {name}'s `{TYPE}.master` must state `run-time` and `users`")
-    ratio = options.get("max-failure-ratio", DEFAULT_MAX_FAILURE_RATIO)
-    if isinstance(ratio, bool) or not isinstance(ratio, (int, float)) or not 0 <= ratio <= 1:
-        raise ValueError(f"case {name}'s `{TYPE}.max-failure-ratio` must be a number from 0 to 1, got {ratio!r}")
-    pods = options.get("locust-workers", 1)
-    if not isinstance(pods, int) or isinstance(pods, bool) or pods < 1:
-        raise ValueError(f"case {name}'s `{TYPE}.locust-workers` must be a whole number from 1, got {pods!r}")
+    if not isinstance(worker, dict):
+        raise ValueError(f"case {name}'s `{TYPE}.worker` must be a mapping of flags")
+    if "provider" in worker:
+        return check_cloud_case(name, case, worker)
+    if control_plane(case) is None:
+        raise ValueError(
+            f"case {name}'s `{TYPE}.{INSTALL}` must name {SUBSTRATE} or {AGENT_SANDBOX}, which run it, or its"
+            f" `{TYPE}.worker.provider` one of {', '.join(PROVIDER_KEYS)}"
+        )
+    master = check_common(name, options)
     template = worker.get("workload-template") or worker.get("workload-name")
     if deploy_workloads:
         if not template:
@@ -196,17 +210,72 @@ def check_case(name: str, case: dict, deploy_workloads: bool) -> dict:
             f"case {name}'s workload {template} calls mock-llm, which runs on a pool of its own:"
             f" set `{TYPE}.infra.cluster.configuration: {MockLlmCluster.CONFIGURATION}`"
         )
-    # spawn-rate defaults to the user count, putting the whole load on at once.
+    filled = {"workers": workers, "actor-memory": memory, **({"recording": recording} if recording else {})}
+    return checked(case, master, worker, **filled)
+
+
+def check_cloud_case(name: str, case: dict, worker: dict) -> dict:
+    """check_case's case of a cloud provider, whose worker creates its
+    sandboxes from the provider's own template: nothing is installed or
+    deployed for it."""
+    options = case[TYPE]
+    if worker["provider"] not in PROVIDER_KEYS:
+        raise ValueError(
+            f"case {name}'s `{TYPE}.worker.provider` must be one of {', '.join(PROVIDER_KEYS)}, got"
+            f" {worker['provider']!r}; {SUBSTRATE} and {AGENT_SANDBOX} are named by `{TYPE}.{INSTALL}`"
+        )
+    stated = options.keys() & CONTROL_PLANE_KEYS
+    if stated:
+        raise ValueError(
+            f"case {name}'s `{TYPE}` states {', '.join(sorted(stated))}, which {worker['provider']} has none of"
+        )
+    if not worker.get("workload-name") or not worker.get("workload-template"):
+        raise ValueError(
+            f"case {name}'s `{TYPE}.worker` must state `workload-name` and `workload-template`, the"
+            f" {worker['provider']} template that runs it"
+        )
+    if "suspend-mode" in worker:
+        raise ValueError(
+            f"case {name}'s `{TYPE}.worker.suspend-mode` is substrate's, and {worker['provider']} has none"
+        )
+    master = check_common(name, options)
+    cluster_config(name, case)
+    return checked(case, master, worker)
+
+
+def check_common(name: str, options: dict) -> dict:
+    """Checks what every case states, and returns its master's flags."""
+    user_class = options.get("user-class", DEFAULT_USER_CLASS)
+    if user_class not in user_classes():
+        raise ValueError(
+            f"case {name}'s `{TYPE}.user-class` must be one the master has a locustfile for,"
+            f" {' or '.join(user_classes())}, got {user_class!r}"
+        )
+    master = options.get("master")
+    if not isinstance(master, dict):
+        raise ValueError(f"case {name}'s `{TYPE}.master` must be a mapping of flags")
+    if "run-time" not in master or "users" not in master:
+        raise ValueError(f"case {name}'s `{TYPE}.master` must state `run-time` and `users`")
+    ratio = options.get("max-failure-ratio", DEFAULT_MAX_FAILURE_RATIO)
+    if isinstance(ratio, bool) or not isinstance(ratio, (int, float)) or not 0 <= ratio <= 1:
+        raise ValueError(f"case {name}'s `{TYPE}.max-failure-ratio` must be a number from 0 to 1, got {ratio!r}")
+    pods = options.get("locust-workers", 1)
+    if not isinstance(pods, int) or isinstance(pods, bool) or pods < 1:
+        raise ValueError(f"case {name}'s `{TYPE}.locust-workers` must be a whole number from 1, got {pods!r}")
+    return master
+
+
+def checked(case: dict, master: dict, worker: dict, **filled: object) -> dict:
+    """The case with its defaults and what was filled in. spawn-rate defaults
+    to the user count, putting the whole load on at once."""
     return {
         **case,
         TYPE: {
             "user-class": DEFAULT_USER_CLASS,
             "max-failure-ratio": DEFAULT_MAX_FAILURE_RATIO,
             "locust-workers": 1,
-            **options,
-            "workers": workers,
-            "actor-memory": memory,
-            **({"recording": recording} if recording else {}),
+            **case[TYPE],
+            **filled,
             "master": {**master, "spawn-rate": master.get("spawn-rate", master["users"])},
             "worker": worker,
         },
@@ -421,6 +490,11 @@ def run(
             f"case {name} is on agent-sandbox, but cluster {cluster.name}'s sandboxed pool runs no GKE Sandbox for its"
             " pods' gVisor"
         )
+    provider = provider_name(case)
+    keys = PROVIDER_KEYS.get(provider, ())
+    missing = [key for key in keys if not os.environ.get(key)]
+    if missing:
+        raise LocustError(f"case {name} is on {provider}, which needs {', '.join(missing)} in the environment")
     run_id = run_id or f"{datetime.now(timezone.utc):%Y%m%dt%H%M%Sz}-{images.commit()[:12]}"
     if not LABEL_RE.fullmatch(run_id):
         raise ValueError(f"run id {run_id!r} is not a valid label value")
@@ -440,12 +514,17 @@ def run(
     delete = ["delete", "job", MASTER_JOB, WORKER_JOB, "--ignore-not-found", "--cascade=foreground", "--wait"]
     stream(cluster.kubectl(*delete, namespace=NAMESPACE))
 
-    provider = control_plane(case)
     options = case[TYPE]
     template_name = options["worker"].get("workload-template") or options["worker"].get("workload-name")
     workload = options["worker"].get("workload-name") or template_name
     template = None
-    if provider == AGENT_SANDBOX:
+    if keys:
+        # The worker creates its sandboxes in the provider's cloud, from its
+        # template, and reaches them over the internet. The atespace only
+        # labels them, so the run's own finds the ones it leaves.
+        options = {**options, "worker": {"atespace": f"{run_id}-{name}", **options["worker"]}}
+        boomer_volume_mounts = boomer_volumes = boomer_rbac = ""
+    elif provider == AGENT_SANDBOX:
         if deploy_workloads:
             agent_sandbox.deploy_workload_and_pool(
                 cluster, workload, options["workers"]["count"], image_repo, sandbox_class(case),
@@ -573,6 +652,15 @@ roleRef:
         f"  worker: {values['BOOMER_IMAGE']} {values['BOOMER_WORKER_ARGS']}\n"
         f"  reports: gs://{bucket}/{report_prefix}/{run_id}/{name}/"
     )
+    if keys:
+        # Server-side, so no last-applied-configuration annotation copies the keys.
+        secret = {
+            "apiVersion": "v1",
+            "kind": "Secret",
+            "metadata": {"name": PROVIDER_SECRET, "namespace": NAMESPACE},
+            "data": {key: base64.b64encode(os.environ[key].encode()).decode() for key in keys},
+        }
+        stream(cluster.kubectl("apply", "--server-side", "-f", "-"), input=json.dumps(secret))
     apply(cluster, render("master-job.yaml", values))
     # The actors are the run's to delete while it is still going.
     still_running = False
@@ -592,7 +680,18 @@ roleRef:
         still_running = not stop_run(cluster)
         raise
     finally:
-        if not still_running:
+        if keys:
+            # Best-effort: the worker read it as it started.
+            subprocess.run(
+                cluster.kubectl("delete", "secret", PROVIDER_SECRET, "--ignore-not-found", namespace=NAMESPACE),
+                capture_output=True,
+            )
+        if not still_running and keys:
+            try:
+                log(f"locust: e2b cleanup: {e2b_cleanup(options['worker'])} sandboxes killed")
+            except (OSError, ValueError) as exc:
+                log(f"locust: e2b cleanup failed, so the run's sandboxes may be left: {exc}", "WARNING")
+        elif not still_running:
             if provider == AGENT_SANDBOX:
                 rec = agent_sandbox.cleanup(cluster, agent_sandbox.WORKLOADS_NAMESPACE)
                 log(f"locust: agent-sandbox cleanup: {rec['claims_deleted']} claims, {rec['sandboxes_deleted']} sandboxes deleted")
@@ -615,3 +714,32 @@ roleRef:
             f"the reports of {name} could not be downloaded from gs://{bucket}/{report_prefix}/{run_id}/{name}/, which"
             " is destroyed with the cluster; pass --report-bucket to keep them in a bucket of your own"
         )
+
+
+def e2b_cleanup(worker: dict) -> int:
+    """Kills the E2B sandboxes the worker left, running or paused, found by the
+    atespace it labels them with, and returns how many: a paused one has no
+    lifetime to end it."""
+    api = (worker.get("e2b-api-url") or E2B_API_URL).rstrip("/")
+    header = {"X-API-Key": os.environ["E2B_API_KEY"]}
+    query = {"metadata": urllib.parse.urlencode({"atespace": worker["atespace"]}), "state": "running,paused"}
+    ids, token = [], None
+    while True:
+        page = {**query, **({"nextToken": token} if token else {})}
+        request = urllib.request.Request(f"{api}/v2/sandboxes?{urllib.parse.urlencode(page)}", headers=header)
+        with urllib.request.urlopen(request, timeout=30) as resp:
+            ids += [sandbox["sandboxID"] for sandbox in json.load(resp)]
+            token = resp.headers.get("x-next-token")
+        if not token:
+            break
+    for sandbox_id in ids:
+        request = urllib.request.Request(
+            f"{api}/sandboxes/{urllib.parse.quote(sandbox_id)}", headers=header, method="DELETE"
+        )
+        try:
+            urllib.request.urlopen(request, timeout=30).close()
+        except urllib.error.HTTPError as exc:
+            # Already gone.
+            if exc.code != 404:
+                raise
+    return len(ids)

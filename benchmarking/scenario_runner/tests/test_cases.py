@@ -17,8 +17,10 @@ checks a case has to pass."""
 
 import argparse
 import copy
+import json
 import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
 
 import yaml
@@ -359,8 +361,95 @@ class Clusters(unittest.TestCase):
             load({"c": glutton({"infra": {"cluster": {"size": 1}}})})
 
 
+class CloudProviders(unittest.TestCase):
+    E2B = {
+        "locust": {
+            "master": {"run-time": "1m", "users": 10},
+            "worker": {"provider": "e2b", "workload-name": "glutton", "workload-template": "boomer-glutton"},
+        },
+    }
+
+    def test_e2b_installs_and_deploys_nothing(self):
+        case = check("c", self.E2B)
+        self.assertEqual(locust.provider_name(case), "e2b")
+        options = case["locust"]
+        self.assertNotIn("workers", options)
+        self.assertNotIn("actor-memory", options)
+        self.assertNotIn("suspend-mode", options["worker"])
+        self.assertEqual(options["master"]["spawn-rate"], 10)
+
+    def test_the_shipped_case_is_on_e2b(self):
+        case = locust.check_case("glutton-e2b", SHIPPED.cases["glutton-e2b"], True)
+        self.assertEqual(locust.provider_name(case), "e2b")
+        self.assertEqual(case["locust"]["worker"]["e2b-port"], 8080)
+
+    def test_what_e2b_has_no_use_for_is_refused(self):
+        def refused(pattern, **locust_keys):
+            case = copy.deepcopy(self.E2B)
+            case["locust"].update(locust_keys)
+            with self.assertRaisesRegex(ValueError, pattern):
+                check("c", case)
+
+        refused("states install, which e2b has none of", install=on("gvisor")["install"])
+        refused("states actor-memory, workers", workers={"count": 2}, **{"actor-memory": "1Gi"})
+        refused("`workload-template`, the e2b template", worker={"provider": "e2b", "workload-name": "glutton"})
+        refused("suspend-mode` is substrate's", worker={**self.E2B["locust"]["worker"], "suspend-mode": "sync"})
+        refused(r"must be one of e2b, got 'agent-sandbox'", worker={"provider": "agent-sandbox"})
+
+    def test_a_case_without_a_control_plane_or_provider_is_refused(self):
+        case = copy.deepcopy(self.E2B)
+        del case["locust"]["worker"]["provider"]
+        with self.assertRaisesRegex(ValueError, "or its `locust.worker.provider` one of e2b"):
+            check("c", case)
+
+
+class E2BCleanup(unittest.TestCase):
+    class Response:
+        def __init__(self, body: object = None, token: str | None = None):
+            self.body, self.headers = body, {"x-next-token": token} if token else {}
+
+        def read(self, *_):
+            return json.dumps(self.body).encode()
+
+        def close(self):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+    def test_kills_every_page_of_the_run_s_sandboxes(self):
+        pages = iter([self.Response([{"sandboxID": "a"}], token="t"), self.Response([{"sandboxID": "b"}])])
+        requests = []
+
+        def urlopen(request, timeout):
+            requests.append(request)
+            if request.get_method() == "DELETE":
+                if request.full_url.endswith("/b"):
+                    raise urllib.error.HTTPError(request.full_url, 404, "gone", {}, None)
+                return self.Response()
+            return next(pages)
+
+        with mock.patch.dict(locust.os.environ, {"E2B_API_KEY": "k"}), \
+             mock.patch.object(locust.urllib.request, "urlopen", urlopen):  # fmt: skip
+            self.assertEqual(locust.e2b_cleanup({"atespace": "run-c"}), 2)
+        listed = [r.full_url for r in requests if r.get_method() == "GET"]
+        self.assertEqual(
+            listed,
+            [
+                "https://api.e2b.app/v2/sandboxes?metadata=atespace%3Drun-c&state=running%2Cpaused",
+                "https://api.e2b.app/v2/sandboxes?metadata=atespace%3Drun-c&state=running%2Cpaused&nextToken=t",
+            ],
+        )
+        killed = [r.full_url for r in requests if r.get_method() == "DELETE"]
+        self.assertEqual(killed, ["https://api.e2b.app/sandboxes/a", "https://api.e2b.app/sandboxes/b"])
+        self.assertEqual(requests[0].get_header("X-api-key"), "k")
+
+
 class Recordings(unittest.TestCase):
-    CLAUDE_CODE = {"worker": {"workload-name": "claude-code"}, "infra": {"cluster": {"configuration": "mock-llm"}}}
+    CLAUDE_CODE ={"worker": {"workload-name": "claude-code"}, "infra": {"cluster": {"configuration": "mock-llm"}}}
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

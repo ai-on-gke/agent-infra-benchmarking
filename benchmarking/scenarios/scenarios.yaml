@@ -37,7 +37,10 @@
 # replay its `name`, a folder of workloads/images/mock-llm/recordings, at its
 # `timing`, instant by default or recorded, and the worker send the prompts of
 # the recording's turns.txt in place of the workload's own
-# (workloads/recorder/README.md).
+# (workloads/recorder/README.md). A `worker.provider` of e2b runs it on E2B
+# instead of a control plane: no `install`, `workers`, `actor-memory` or
+# `recording`, its `workload-template` an E2B template, and E2B_API_KEY in the
+# scenario-runner's environment.
 # For sandbox-benchmark: `tests` names ai-sandbox-benchmark's tests by function
 # name, run `runs` times each. `provider.name` runs them on substrate, the
 # default, local, e2b, daytona, modal, anthropic or openai. The cloud ones need
@@ -417,6 +420,25 @@ cases:
         resume-mode: explicit
         workload-name: glutton
         workload-template: glutton
+
+  # glutton-single's load on E2B, from the template
+  # workloads/images/glutton/e2b_template.py builds, whose glutton listens on
+  # 8080. In no suite.
+  glutton-e2b:
+    repeats:
+      warmups: 0
+    locust:
+      master:
+        run-time: 5m
+        users: 10
+        spawn-rate: 10
+        warm-up: 10s
+      worker:
+        provider: e2b
+        resume-mode: explicit
+        workload-name: glutton
+        workload-template: boomer-glutton
+        e2b-port: 8080
 
   # glutton-single's load and cluster, so it runs on the same dev infra, on 2
   # workers rather than 10, each with room for 6 of its 256Mi actors: its 10
