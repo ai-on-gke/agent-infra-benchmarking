@@ -145,6 +145,7 @@ func TestNewProviderModal(t *testing.T) {
 	}
 
 	c.Modal.Command = "python -m http.server 80"
+	c.Modal.PublishedImage = true
 	p, err := c.NewProvider(rec, true, false)
 	if err != nil {
 		t.Fatalf("NewProvider: %v", err)
@@ -156,7 +157,7 @@ func TestNewProviderModal(t *testing.T) {
 	if m.Port != 80 || !m.SuspendDisabled || m.ActorClient != cfg.HTTPClient {
 		t.Errorf("provider: got port %d, suspend disabled %t", m.Port, m.SuspendDisabled)
 	}
-	if got.App != ModalDefaultApp || got.Image != c.ActorTemplate() || got.MemoryMiB != 2048 ||
+	if got.App != ModalDefaultApp || got.Image != c.ActorTemplate() || !got.Published || got.MemoryMiB != 2048 ||
 		!slices.Equal(got.Command, []string{"sh", "-c", "python -m http.server 80"}) || got.Tags["benchmark-user"] != "SomeUser" {
 		t.Errorf("modal options: got %+v", got)
 	}

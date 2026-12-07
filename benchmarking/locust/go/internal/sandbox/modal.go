@@ -303,9 +303,11 @@ func (s *modalSandbox) markSuspended() {
 // MODAL_TOKEN_SECRET and MODAL_ENVIRONMENT or ~/.modal.toml.
 type ModalOptions struct {
 	// App is the Modal App the sandboxes run under, made if missing, and
-	// Image the registry image they run, built once by NewModalAPI.
-	App   string
-	Image string
+	// Image the registry image they run, built once by NewModalAPI, or with
+	// Published the name of an Image published to Modal.
+	App       string
+	Image     string
+	Published bool
 
 	// Command starts the workload in the sandbox.
 	Command []string
@@ -336,7 +338,12 @@ func NewModalAPI(ctx context.Context, o ModalOptions) (ModalAPI, error) {
 	if err != nil {
 		return nil, fmt.Errorf("modal app %s: %w", o.App, err)
 	}
-	image, err := client.Images.FromRegistry(o.Image, nil).Build(ctx, app, nil)
+	var image *modal.Image
+	if o.Published {
+		image, err = client.Images.FromName(ctx, o.Image, nil)
+	} else {
+		image, err = client.Images.FromRegistry(o.Image, nil).Build(ctx, app, nil)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("modal image %s: %w", o.Image, err)
 	}

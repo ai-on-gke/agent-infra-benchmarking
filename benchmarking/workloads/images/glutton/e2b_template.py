@@ -27,24 +27,14 @@ from __future__ import annotations
 
 import argparse
 import os
-import subprocess
 import tempfile
 from pathlib import Path
 
 from e2b import Template, default_build_logger, wait_for_url
+from glutton_build import COMMAND, PORT, build_glutton
 
-ROOT = Path(__file__).resolve().parents[4]
-SUBSTRATE_DIR = ROOT / "dependency-repos" / "substrate"
 # The case's worker --workload-template.
 DEFAULT_NAME = "boomer-glutton"
-# The case's worker --e2b-port. Not 80, which the template's user cannot bind.
-PORT = 8080
-
-
-def build_glutton(out: Path) -> None:
-    env = {**os.environ, "CGO_ENABLED": "0", "GOOS": "linux", "GOARCH": "amd64"}
-    build = ["go", "build", "-o", str(out), "./cmd/benchmarking/glutton"]
-    subprocess.run(build, cwd=SUBSTRATE_DIR, env=env, check=True)
 
 
 def main() -> None:
@@ -61,10 +51,7 @@ def main() -> None:
             Template(file_context_path=context)
             .from_base_image()
             .copy("glutton", "/usr/local/bin/glutton", mode=0o755)
-            .set_start_cmd(
-                f"glutton --mode=http --grpc-listen-addr=:{PORT} --metrics-listen-addr=:9090 --data-dir=/tmp/glutton",
-                wait_for_url(f"http://localhost:{PORT}/readyz"),
-            )
+            .set_start_cmd(COMMAND, wait_for_url(f"http://localhost:{PORT}/readyz"))
         )
         Template.build(
             template, args.name, cpu_count=args.cpu, memory_mb=args.memory_mb, on_build_logs=default_build_logger()

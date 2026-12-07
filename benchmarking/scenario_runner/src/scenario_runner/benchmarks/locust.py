@@ -101,7 +101,7 @@ IMAGE_FILES = [images.LOCUST_IMAGES, images.WORKLOADS_IMAGES]
 # The cloud providers a case's `worker.provider` may name, and the API keys
 # each needs, read from the scenario-runner's environment and handed to the
 # worker in the Secret PROVIDER_SECRET; have to match worker-job.yaml's env.
-PROVIDER_KEYS = {"e2b": ("E2B_API_KEY",)}
+PROVIDER_KEYS = {"e2b": ("E2B_API_KEY",), "modal": ("MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET")}
 PROVIDER_SECRET = "boomer-worker-providers"
 # The worker's --e2b-api-url default.
 E2B_API_URL = "https://api.e2b.app"
@@ -686,12 +686,14 @@ roleRef:
                 cluster.kubectl("delete", "secret", PROVIDER_SECRET, "--ignore-not-found", namespace=NAMESPACE),
                 capture_output=True,
             )
-        if not still_running and keys:
+        # A modal sandbox the worker leaves ends at its --modal-timeout, 5m by
+        # default; Modal keeps the snapshots, which nothing can delete.
+        if not still_running and provider == "e2b":
             try:
                 log(f"locust: e2b cleanup: {e2b_cleanup(options['worker'])} sandboxes killed")
             except (OSError, ValueError) as exc:
                 log(f"locust: e2b cleanup failed, so the run's sandboxes may be left: {exc}", "WARNING")
-        elif not still_running:
+        elif not still_running and not keys:
             if provider == AGENT_SANDBOX:
                 rec = agent_sandbox.cleanup(cluster, agent_sandbox.WORKLOADS_NAMESPACE)
                 log(f"locust: agent-sandbox cleanup: {rec['claims_deleted']} claims, {rec['sandboxes_deleted']} sandboxes deleted")

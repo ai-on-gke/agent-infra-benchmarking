@@ -115,8 +115,9 @@ func main() {
 
 		// modal's own; its credentials are read from MODAL_TOKEN_ID and
 		// MODAL_TOKEN_SECRET or ~/.modal.toml, and its image is
-		// --workload-template's, a registry image tag.
+		// --workload-template's, a registry image tag or a published Image.
 		modalApp       = flag.String("modal-app", "", fmt.Sprintf("modal only: the Modal App sandboxes run under, made if missing. Unset selects %s.", scenario.ModalDefaultApp))
+		modalPublished = flag.Bool("modal-published-image", false, "modal only: --workload-template names an Image published to Modal, such as one workloads/images/glutton/modal_image.py publishes, rather than a registry image.")
 		modalCommand   = flag.String("modal-command", "", "modal only: the shell command that starts the workload in the sandbox. Required.")
 		modalPort      = flag.Int("modal-port", 0, "modal only: the port the workload listens on inside the sandbox. Unset selects 80.")
 		modalRegions   = flag.String("modal-regions", "", "modal only: comma-separated regions sandboxes may run in. Unset lets Modal pick.")
@@ -265,13 +266,14 @@ func main() {
 					Lifetime: *e2bLifetime,
 				},
 				Modal: scenario.ModalOptions{
-					App:       *modalApp,
-					Command:   *modalCommand,
-					Port:      *modalPort,
-					Regions:   splitList(*modalRegions),
-					CPU:       *modalCPU,
-					MemoryMiB: *modalMemoryMiB,
-					Timeout:   *modalTimeout,
+					App:            *modalApp,
+					PublishedImage: *modalPublished,
+					Command:        *modalCommand,
+					Port:           *modalPort,
+					Regions:        splitList(*modalRegions),
+					CPU:            *modalCPU,
+					MemoryMiB:      *modalMemoryMiB,
+					Timeout:        *modalTimeout,
 				},
 			}),
 			SuspendDisabled:        *suspendDisabled,

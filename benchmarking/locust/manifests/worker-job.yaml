@@ -63,13 +63,25 @@ spec:
         env:
         - name: OTEL_EXPORTER_OTLP_ENDPOINT
           value: http://opentelemetry-collector.gke-managed-otel.svc.cluster.local:4317
-        # A cloud provider's key, in the Secret the scenario-runner creates for
-        # its run; locust.PROVIDER_KEYS.
+        # A cloud provider's keys, in the Secret the scenario-runner creates
+        # for its run; locust.PROVIDER_KEYS.
         - name: E2B_API_KEY
           valueFrom:
             secretKeyRef:
               name: boomer-worker-providers
               key: E2B_API_KEY
+              optional: true
+        - name: MODAL_TOKEN_ID
+          valueFrom:
+            secretKeyRef:
+              name: boomer-worker-providers
+              key: MODAL_TOKEN_ID
+              optional: true
+        - name: MODAL_TOKEN_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: boomer-worker-providers
+              key: MODAL_TOKEN_SECRET
               optional: true
         ports:
         - name: boomer-prom

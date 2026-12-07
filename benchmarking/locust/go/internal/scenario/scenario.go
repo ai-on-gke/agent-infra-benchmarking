@@ -147,6 +147,10 @@ type ModalOptions struct {
 	// App is the Modal App the sandboxes run under, made if missing.
 	App string
 
+	// PublishedImage has the template name an Image published to Modal
+	// rather than a registry image.
+	PublishedImage bool
+
 	// Command starts the workload in the sandbox, run by sh -c, and Port is
 	// the one it listens on.
 	Command string
@@ -315,6 +319,7 @@ func (c Common) newModal(rec measure.Recorder, suspendDisabled bool) (sandbox.Pr
 	api, err := newModalAPI(ctx, sandbox.ModalOptions{
 		App:       o.App,
 		Image:     c.ActorTemplate(),
+		Published: o.PublishedImage,
 		Command:   []string{"sh", "-c", o.Command},
 		Regions:   o.Regions,
 		CPU:       o.CPU,

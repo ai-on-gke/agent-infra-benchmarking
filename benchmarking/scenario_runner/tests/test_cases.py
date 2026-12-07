@@ -17,6 +17,7 @@ checks a case has to pass."""
 
 import argparse
 import copy
+import importlib.util
 import json
 import tempfile
 import unittest
@@ -378,10 +379,23 @@ class CloudProviders(unittest.TestCase):
         self.assertNotIn("suspend-mode", options["worker"])
         self.assertEqual(options["master"]["spawn-rate"], 10)
 
-    def test_the_shipped_case_is_on_e2b(self):
+    def test_the_shipped_cases_are_on_e2b_and_modal(self):
         case = locust.check_case("glutton-e2b", SHIPPED.cases["glutton-e2b"], True)
         self.assertEqual(locust.provider_name(case), "e2b")
         self.assertEqual(case["locust"]["worker"]["e2b-port"], 8080)
+        case = locust.check_case("glutton-modal", SHIPPED.cases["glutton-modal"], True)
+        self.assertEqual(locust.provider_name(case), "modal")
+        self.assertIs(case["locust"]["worker"]["modal-published-image"], True)
+
+    def test_the_modal_case_starts_glutton_as_its_image_script_says(self):
+        path = locust.RUNNER_DIR.parent / "workloads" / "images" / "glutton" / "glutton_build.py"
+        spec = importlib.util.spec_from_file_location("glutton_build", path)
+        glutton_build = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(glutton_build)
+        worker = SHIPPED.cases["glutton-modal"]["locust"]["worker"]
+        self.assertEqual(worker["modal-command"], glutton_build.COMMAND)
+        self.assertEqual(worker["modal-port"], glutton_build.PORT)
+        self.assertEqual(SHIPPED.cases["glutton-e2b"]["locust"]["worker"]["e2b-port"], glutton_build.PORT)
 
     def test_what_e2b_has_no_use_for_is_refused(self):
         def refused(pattern, **locust_keys):
@@ -394,12 +408,12 @@ class CloudProviders(unittest.TestCase):
         refused("states actor-memory, workers", workers={"count": 2}, **{"actor-memory": "1Gi"})
         refused("`workload-template`, the e2b template", worker={"provider": "e2b", "workload-name": "glutton"})
         refused("suspend-mode` is substrate's", worker={**self.E2B["locust"]["worker"], "suspend-mode": "sync"})
-        refused(r"must be one of e2b, got 'agent-sandbox'", worker={"provider": "agent-sandbox"})
+        refused(r"must be one of e2b, modal, got 'agent-sandbox'", worker={"provider": "agent-sandbox"})
 
     def test_a_case_without_a_control_plane_or_provider_is_refused(self):
         case = copy.deepcopy(self.E2B)
         del case["locust"]["worker"]["provider"]
-        with self.assertRaisesRegex(ValueError, "or its `locust.worker.provider` one of e2b"):
+        with self.assertRaisesRegex(ValueError, "or its `locust.worker.provider` one of e2b, modal"):
             check("c", case)
 
 
