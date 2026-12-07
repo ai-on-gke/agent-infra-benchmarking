@@ -501,6 +501,30 @@ gcloud compute regions describe us-central1 --project <project-id> \
 A dev infra keeps the placement it got, and runs only cases on the same kind
 of pool as its first.
 
+### Running glutton on E2B and Modal
+
+`glutton-e2b` and `glutton-modal` put `glutton-single`'s load on sandboxes in
+E2B and Modal rather than substrate's: the boomer worker's `provider` names the
+cloud, and the case installs no control plane. They are in no suite, so run
+them by name:
+
+```bash
+./benchmarking/tools/run --scenario glutton-e2b --scenario glutton-modal
+```
+
+The runner hands the worker `E2B_API_KEY`, or `MODAL_TOKEN_ID` and
+`MODAL_TOKEN_SECRET`, from `benchmarking/.env.sh`. The sandboxes start from
+the E2B template and the Modal Image named `boomer-glutton`, which hold glutton
+built from the substrate submodule; after a change to glutton, build them again:
+
+```bash
+uv run benchmarking/workloads/images/glutton/e2b_template.py
+uv run benchmarking/workloads/images/glutton/modal_image.py
+```
+
+The run still applies a cluster for each case, which only hosts the locust
+master and the worker.
+
 ### Comparing sandbox providers' costs
 
 The `sandbox-benchmark` case measures substrate's, E2B's, Modal's and
