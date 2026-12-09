@@ -22,15 +22,16 @@ from .. import images, reports, workloads
 from ..infra.cluster import Cluster
 from ..infra.cluster_configs import ClusterConfig
 from ..log import log
-from . import computesdk, locust, monitoring, noop, sandbox_benchmark
+from . import locust, monitoring, node_probe, noop, sandbox_benchmark, computesdk, swebench
 from .sandbox_benchmark import ate_env
 
-RUNNERS = {module.TYPE: module for module in (locust, noop, sandbox_benchmark, computesdk)}
+RUNNERS = {module.TYPE: module for module in (locust, noop, sandbox_benchmark, swebench, computesdk)}
 # What a failed run raises besides CalledProcessError.
 ERRORS = (
     locust.LocustError,
     sandbox_benchmark.SandboxBenchmarkError,
     computesdk.ComputeSDKError,
+    swebench.SwebenchError,
     ate_env.EnvError,
     reports.ReportError,
     workloads.WorkloadError,
@@ -38,7 +39,7 @@ ERRORS = (
     monitoring.MonitoringError,
 )
 # A run that may still be going, which a series on a shared cluster stops at.
-STILL_RUNNING = (locust.LocustStillRunning, sandbox_benchmark.SandboxBenchmarkTimeout, computesdk.ComputeSDKTimeout)
+STILL_RUNNING = (locust.LocustStillRunning, sandbox_benchmark.SandboxBenchmarkTimeout, swebench.SwebenchTimeout, computesdk.ComputeSDKTimeout)
 # The types whose repeats summary.write can summarize.
 SUMMARIZED = {"locust"}
 

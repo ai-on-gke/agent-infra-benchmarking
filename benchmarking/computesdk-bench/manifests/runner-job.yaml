@@ -94,10 +94,13 @@ metadata:
   name: ${BENCHMARK_RUNNER_KSA}-computesdk
 rules:
 - apiGroups: [""]
-  resources: ["services", "pods"]
+  resources: ["services", "pods", "serviceaccounts"]
   verbs: ["get", "list", "watch"]
 - apiGroups: [""]
   resources: ["pods/portforward"]
+  verbs: ["get", "create"]
+- apiGroups: [""]
+  resources: ["serviceaccounts/token"]
   verbs: ["create"]
 - apiGroups: ["ate.dev"]
   resources: ["workerpools"]

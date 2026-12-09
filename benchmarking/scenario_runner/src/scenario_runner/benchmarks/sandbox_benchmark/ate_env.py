@@ -22,8 +22,10 @@ one is said where it is. Or deletes them."""
 from __future__ import annotations
 
 import functools
+import json
 import re
 import shutil
+import subprocess
 import tempfile
 from contextlib import contextmanager
 from typing import Callable, Iterator
@@ -38,6 +40,15 @@ from ...process import output, stream
 
 DEPENDENCY_REPOS = RUNNER_DIR.parent.parent / "dependency-repos"
 ENV_DIR = DEPENDENCY_REPOS / "env"
+SANDBOXENV_RL_DIR = DEPENDENCY_REPOS / "sandboxenv-rl"
+
+
+def active_env_dir() -> Path:
+    if SANDBOXENV_RL_DIR.is_dir():
+        return SANDBOXENV_RL_DIR
+    return ENV_DIR
+
+
 ENV_PATH = ENV_DIR.relative_to(images.ROOT).as_posix()
 # Pins the env commit its ate_env client and the API it calls are from.
 PROVIDER = DEPENDENCY_REPOS / "ai-sandbox-benchmark" / "providers" / "substrate.py"
@@ -79,6 +90,8 @@ def missing_requirements() -> list[str]:
 def check_client() -> None:
     """Refuses an env submodule at another commit than the one the provider's
     client is pinned to."""
+    if active_env_dir() != ENV_DIR:
+        return
     pinned = re.search(r'^ENV_COMMIT = "([0-9a-f]{40})"', PROVIDER.read_text(), re.MULTILINE)
     head = git.head(ENV_DIR)
     if not pinned:
@@ -92,7 +105,7 @@ def build_version() -> str:
     """What env's images are tagged, read once per run: git describe in the
     submodule, as substrate's build version is, so they are built again only
     once it moves."""
-    return git.describe(ENV_DIR) or "dev"
+    return git.describe(active_env_dir()) or "dev"
 
 
 def image_refs(repo: str) -> list[str]:
@@ -113,28 +126,37 @@ def ate_env() -> Iterator[AteEnv]:
     """Builds env's CLI once and yields what makes a command of it."""
     with tempfile.TemporaryDirectory() as tmp:
         binary = f"{tmp}/ate-env"
-        stream(["go", "build", "-o", binary, "./cmd/ate-env"], cwd=ENV_DIR)
+        stream(["go", "build", "-o", binary, "./cmd/ate-env"], cwd=active_env_dir())
         yield lambda *args: [binary, *args]
 
 
-def render_stack(cli: AteEnv, cluster: Cluster, sandbox_class: str, worker_count: int, api_image: str) -> str:
+def render_stack(
+    cli: AteEnv,
+    cluster: Cluster,
+    sandbox_class: str,
+    worker_count: int,
+    api_image: str,
+    template: str = TEMPLATE,
+    pool_labels: dict | None = None,
+) -> str:
     """env's namespace, WorkerPool and ate-env-api, with the pool fitted to the
     cluster and the case's sandbox class."""
-    manifest = output(
-        cli(
-            "manifest",
-            f"--namespace={NAMESPACE}",
-            f"--template={TEMPLATE}",
-            f"--api-image={api_image}",
-            # substrate.resolve pins it to its image in the repository.
-            f"--worker-image=ko://go.ate.dev/substrate/cmd/ateworker-{sandbox_class}",
-            f"--replicas={worker_count}",
-        )
-    )
+    cmd = [
+        "manifest",
+        f"--namespace={NAMESPACE}",
+        f"--template={template}",
+        f"--api-image={api_image}",
+        # substrate.resolve pins it to its image in the repository.
+        f"--worker-image=ko://go.ate.dev/substrate/cmd/ateworker-{sandbox_class}",
+        f"--replicas={worker_count}",
+    ]
+    if active_env_dir() == SANDBOXENV_RL_DIR:
+        cmd.append("--insecure-no-auth")
+    manifest = output(cli(*cmd))
     docs = list(yaml.safe_load_all(manifest))
     pool = next(doc for doc in docs if doc["kind"] == "WorkerPool")
     pool["apiVersion"] = "ate.dev/v1"
-    pool["metadata"].setdefault("labels", {}).update(POOL_LABELS)
+    pool["metadata"].setdefault("labels", {}).update(pool_labels or POOL_LABELS)
     # env's pool is gvisor-default's alone.
     config_name = worker_pool.SANDBOX_CONFIGS[sandbox_class]
     pool["spec"]["sandboxClasses"] = [{"name": sandbox_class, "configRef": {"name": config_name}}]
@@ -222,6 +244,126 @@ def deploy(
         stream(ate("create", "actor-template", "-f", "-"), input=template)
         workloads.wait_golden_snapshot(ate, cluster, TEMPLATE, timeout, ENV_ATESPACE, (NAMESPACE, POOL))
     log(f"env: {ENV_ATESPACE}/{TEMPLATE} ready")
+
+
+def deploy_base(
+    cluster: Cluster,
+    image_repo: str,
+    sandbox_class: str,
+    worker_count: int,
+    base_template: str = "default-template",
+    actor_memory: str = "4Gi",
+    actor_cpu: str = "2",
+    timeout: int = DEFAULT_TIMEOUT_SECS,
+) -> None:
+    """Deploys ate-env-api and a WorkerPool for swebench, and registers the base
+    template (default-template) without a fixed rootfs image, so ate-env-api
+    derives per-image templates dynamically."""
+    check_client()
+    api_image, guest_image = pinned_image(image_repo, "ate-env-api"), pinned_image(image_repo, "ate-env-guest")
+    labels = {"workload": f"{base_template}-workerpool"}
+    with ate_env() as cli:
+        stack = render_stack(
+            cli, cluster, sandbox_class, worker_count, api_image, template=base_template, pool_labels=labels
+        )
+        tmpl_manifest = output(
+            cli(
+                "manifest",
+                "template",
+                f"--template={base_template}",
+                f"--atespace={ENV_ATESPACE}",
+                f"--guest-image={guest_image}",
+                f"--snapshots-bucket=gs://{cluster.bucket}/{ENV_ATESPACE}/{base_template}/",
+            )
+        )
+        template = yaml.safe_load(tmpl_manifest)
+        template.pop("sandboxConfig", None)
+        template["workerSelector"] = {"matchLabels": labels}
+        template["resources"] = {
+            "limits": {
+                "cpuMillicores": str(workloads.cpu_millicores(actor_cpu)),
+                "memoryBytes": str(workloads.memory_bytes(actor_memory)),
+            }
+        }
+        template["snapshotConfig"] = {"preferredFidelity": "SNAPSHOT_FIDELITY_MEMORY"}
+
+    pool_name = f"{base_template}-workerpool"
+    worker_pool.delete(cluster, timeout, pool_name, NAMESPACE)
+    log(f"env: deploying {API} and {pool_name} (replicas={worker_count}, sandbox_class={sandbox_class}) in {NAMESPACE}")
+    stream(cluster.kubectl("apply", "-f", "-"), input=stack)
+
+    # Substrate v1.0 requires ate-env-api's ServiceAccount to have editor on the atespace.
+    policy = {
+        "metadata": {"name": "default"},
+        "bindings": [{"members": [f"user:system:serviceaccount:{NAMESPACE}:{API}"], "role": "editor"}],
+    }
+    with workloads.kubectl_ate(cluster) as ate:
+        workloads.ensure_atespace(ate, ENV_ATESPACE)
+        res = subprocess.run(
+            ate("create", "access-policy", "-a", ENV_ATESPACE, "-f", "-"),
+            input=json.dumps(policy),
+            text=True,
+            capture_output=True,
+        )
+        if res.returncode != 0:
+            subprocess.run(
+                ate("update", "access-policy", "-a", ENV_ATESPACE, "-f", "-"),
+                input=json.dumps(policy),
+                text=True,
+                capture_output=True,
+            )
+
+    # Ensure atenet-router allows ate-env-api's SPIFFE ID on ingress
+    ensure_router_spiffe(cluster)
+
+    stream(cluster.kubectl("rollout", "status", f"deployment/{API}", f"--timeout={timeout}s", namespace=NAMESPACE))
+    worker_pool.wait_ready(cluster, timeout, pool_name, NAMESPACE)
+
+    log(f"env: registering base template {ENV_ATESPACE}/{base_template}")
+    with workloads.kubectl_ate(cluster) as ate:
+        workloads.ensure_atespace(ate, ENV_ATESPACE)
+        workloads.delete_template(ate, base_template, ENV_ATESPACE)
+        stream(ate("create", "actor-template", "-f", "-"), input=yaml.safe_dump(template, sort_keys=False))
+    log(f"env: base template {ENV_ATESPACE}/{base_template} ready")
+
+
+def ensure_router_spiffe(cluster: Cluster) -> None:
+    """Ensures atenet-router deployment in ate-system allows ate-env-api's SPIFFE ID."""
+    spiffe_id = f"spiffe://cluster.local/ns/{NAMESPACE}/sa/{API}"
+    try:
+        dep_proc = subprocess.run(
+            cluster.kubectl("get", "deployment", "atenet-router", "-n", "ate-system", "-o", "json"),
+            capture_output=True,
+            text=True,
+        )
+        if dep_proc.returncode != 0:
+            return
+        dep = json.loads(dep_proc.stdout)
+        containers = dep.get("spec", {}).get("template", {}).get("spec", {}).get("containers", [])
+        if not containers:
+            return
+        args = containers[0].get("args", [])
+        prefix = "--ingress-allowed-spiffe-ids="
+        for i, arg in enumerate(args):
+            if arg.startswith(prefix):
+                ids = [s for s in arg[len(prefix):].split(",") if s]
+                if spiffe_id not in ids:
+                    ids.append(spiffe_id)
+                    args[i] = prefix + ",".join(ids)
+                    patch = [{"op": "replace", "path": "/spec/template/spec/containers/0/args", "value": args}]
+                    subprocess.run(
+                        cluster.kubectl(
+                            "patch", "deployment", "atenet-router", "-n", "ate-system", "--type=json", "-p", json.dumps(patch)
+                        ),
+                        capture_output=True,
+                    )
+                    subprocess.run(
+                        cluster.kubectl("rollout", "status", "deployment/atenet-router", "-n", "ate-system", "--timeout=60s"),
+                        capture_output=True,
+                    )
+                break
+    except Exception as exc:
+        log(f"env: warning: could not patch atenet-router spiffe IDs: {exc}", "WARNING")
 
 
 def delete(cluster: Cluster, timeout: int = DEFAULT_TIMEOUT_SECS) -> None:
