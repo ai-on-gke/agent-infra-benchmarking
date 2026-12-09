@@ -445,3 +445,117 @@ resource "google_bigquery_table" "sandbox_benchmark" {
 
   depends_on = [google_bigquery_table.sandbox_benchmark_files]
 }
+
+locals {
+  swebench_files = {
+    swebench_summary = {
+      file = "summary.jsonl"
+      schema = jsonencode([
+        { name = "run", type = "STRING" },
+        { name = "mode", type = "STRING" },
+        { name = "tasks", type = "INT64" },
+        { name = "failed", type = "INT64" },
+        { name = "rewarded", type = "INT64" },
+        { name = "reward_rate", type = "FLOAT64" },
+        { name = "run_ms", type = "FLOAT64" },
+        { name = "working_set_hit_rate", type = "FLOAT64" },
+        {
+          name = "stats", type = "RECORD", mode = "REPEATED",
+          fields = [
+            { name = "event", type = "STRING" },
+            { name = "name", type = "STRING" },
+            { name = "count", type = "INT64" },
+            { name = "failed", type = "INT64" },
+            { name = "p50_ms", type = "FLOAT64" },
+            { name = "p90_ms", type = "FLOAT64" },
+            { name = "p95_ms", type = "FLOAT64" },
+            { name = "p99_ms", type = "FLOAT64" },
+            { name = "max_ms", type = "FLOAT64" },
+          ]
+        },
+        {
+          name = "rl_step_breakdown", type = "RECORD", mode = "NULLABLE",
+          fields = [
+            { name = "rollout_gen_p50_ms", type = "FLOAT64" },
+            { name = "env_wait_p50_ms", type = "FLOAT64" },
+            { name = "env_overhead_pct", type = "FLOAT64" },
+            { name = "dominant_bottleneck", type = "STRING" },
+          ]
+        },
+      ])
+    }
+    swebench_events = {
+      file = "events.jsonl"
+      schema = jsonencode([
+        { name = "ts", type = "TIMESTAMP" },
+        { name = "run", type = "STRING" },
+        { name = "event", type = "STRING" },
+        { name = "env", type = "STRING" },
+        { name = "instance", type = "STRING" },
+        { name = "step", type = "INT64" },
+        { name = "dur_ms", type = "FLOAT64" },
+        { name = "ok", type = "BOOL" },
+      ])
+    }
+  }
+
+  swebench_views = {
+    swebench_summary = {
+      description = "Every run's SWE-bench summary metrics, mode, task pass rates, and RL step breakdowns."
+      query       = <<-SQL
+        SELECT
+          REGEXP_EXTRACT(_FILE_NAME, r'/([^/]+)/[^/]+/[^/]+$') AS run_id,
+          REGEXP_EXTRACT(_FILE_NAME, r'/([^/]+)/[^/]+$') AS test_case,
+          REGEXP_REPLACE(REGEXP_EXTRACT(_FILE_NAME, r'/([^/]+)/[^/]+$'), r'-[0-9]+$', '') AS scenario,
+          *
+        FROM `${local.dataset_ref}.swebench_summary_files`
+      SQL
+    }
+    swebench_events = {
+      description = "Every individual event/operation during SWE-bench runs, with duration and status."
+      query       = <<-SQL
+        SELECT
+          REGEXP_EXTRACT(_FILE_NAME, r'/([^/]+)/[^/]+/[^/]+$') AS run_id,
+          REGEXP_EXTRACT(_FILE_NAME, r'/([^/]+)/[^/]+$') AS test_case,
+          REGEXP_REPLACE(REGEXP_EXTRACT(_FILE_NAME, r'/([^/]+)/[^/]+$'), r'-[0-9]+$', '') AS scenario,
+          *
+        FROM `${local.dataset_ref}.swebench_events_files`
+      SQL
+    }
+  }
+}
+
+resource "google_bigquery_table" "swebench_files" {
+  for_each = local.swebench_files
+
+  project             = var.project_id
+  dataset_id          = google_bigquery_dataset.reports.dataset_id
+  table_id            = "${each.key}_files"
+  description         = "Raw ${each.value.file} files for SWE-bench runs. Query the ${each.key} view instead."
+  deletion_protection = false
+
+  external_data_configuration {
+    autodetect            = false
+    source_format         = "NEWLINE_DELIMITED_JSON"
+    source_uris           = ["gs://${local.bucket}/${var.prefix}/*/${each.value.file}"]
+    schema                = each.value.schema
+    ignore_unknown_values = true
+  }
+}
+
+resource "google_bigquery_table" "swebench" {
+  for_each = local.swebench_views
+
+  project             = var.project_id
+  dataset_id          = google_bigquery_dataset.reports.dataset_id
+  table_id            = each.key
+  description         = each.value.description
+  deletion_protection = false
+
+  view {
+    use_legacy_sql = false
+    query          = each.value.query
+  }
+
+  depends_on = [google_bigquery_table.swebench_files]
+}

@@ -41,6 +41,9 @@ if [ -f "$OUT_FILE" ]; then
   if [ -f "${WORK_DIR}/report.txt" ]; then
     cat "${WORK_DIR}/report.txt"
   fi
+  if [ -f "${WORK_DIR}/summary.json" ]; then
+    python3 -c "import json; p='${WORK_DIR}/summary.json'; open('${WORK_DIR}/summary.jsonl', 'w').write(json.dumps(json.load(open(p))) + '\n')" 2>/dev/null || true
+  fi
 fi
 
 # Upload results to GCS if configured
