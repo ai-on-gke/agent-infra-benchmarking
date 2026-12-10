@@ -23,6 +23,21 @@ Flags: --project (default akvelon-gke-aieco), --port, --host, --no-browser,
 
 - Dataset picker lists every dataset in the project that has the chart views
   (substrate_bench_auto, substrate_bench_staging, ...).
-- Click cases to add them (up to 8, across datasets); several overlay for comparison.
+- Runs: click cases to add them (up to 8, across datasets); several overlay for comparison.
+- Each locust case shows its failed share of cycles, counted as the runner does
+  (failed CycleTime plus actors not started); red over the runner's default 1%
+  limit. A case most of the 10 newest runs have but a run lacks is listed as
+  "no results" (or "no results yet" for the newest run). "only runs with
+  failures" keeps just those runs. A case-specific max-failure-ratio and load
+  generator exceptions are not in BigQuery, so those failures do not show.
+- Each run links to its report files in Cloud Storage and to the runner's log
+  lines in Cloud Logging.
+- Trends: click cases to follow them across their runs over the last 7 to 90
+  days: steady latency and throughput per run, failed cycles per run against the
+  limit, and the latest run against the period's median. Click a point to open
+  that run.
+- Compare: every dataset's cases side by side over the same period: runs, runs
+  over the limit, the worst run, and the median steady p50 / p99 of Resume,
+  Suspend, TTFI and CycleTime. Click a row to see its trend.
 - Selection and controls live in the URL hash, so a view can be bookmarked.
 - Queries are cached for 10 min server-side; "Refresh data" clears the cache.

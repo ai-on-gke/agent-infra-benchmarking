@@ -23,6 +23,11 @@ PCT_COLS = ["p50_ms", "p66_ms", "p75_ms", "p80_ms", "p90_ms", "p95_ms", "p98_ms"
 STATS_COLS = ["type", "name", "request_count", "failure_count", "median_ms", "avg_ms", "min_ms", "max_ms",
               "avg_content_size", "requests_per_sec", "failures_per_sec", *PCT_COLS]
 INT_COLS = {"request_count", "failure_count", "user_count"}
+# As the locust master counts a run's failures for its max-failure-ratio
+# (benchmarking/locust/master-image/run_master.py): failed cycles plus actors
+# that could not be started, over the whole run.
+CYCLE_ROW = "CycleTime"
+START_ROWS = ("CreateAtespace", "CreateActor", "CreateActorEgressPolicy")
 SANDBOX_TOTAL = ["Workspace Creation", "Suspend", "Resume", "Dependency Installation", "Environment Setup", "Code Execution", "Cleanup"]
 # A run or case directory name: it must not start with a dot, so "." and ".." can
 # never leave the reports directory.
@@ -33,6 +38,13 @@ log = logging.getLogger(__name__)
 
 class NotFound(Exception):
     pass
+
+
+def failure_ratio(cycles, failed_cycles, failed_starts):
+    """The failed share of the cycles a run attempted, None for a run without cycles."""
+    cycles, failed, starts = cycles or 0, failed_cycles or 0, failed_starts or 0
+    attempted = cycles + starts
+    return (failed + starts) / attempted if attempted else None
 
 
 def _num(v, as_int=False):
@@ -136,8 +148,9 @@ class LocalReports:
         if (case / "locust_stats_history.csv").exists():
             w = self._window(case)
             names = sorted({r[3] for r in _rows(case / "locust_stats_history.csv") if len(r) > 3 and r[3] != "Aggregated"})
-            rows.append({"kind": "locust", "run_id": run_id, "test_case": case.name, "scenario": scenario,
-                         "requests": names, "start": _iso(w[0]) if w else None, "end": _iso(w[1]) if w else None})
+            rows.append({"kind": "locust", "run_id": run.name, "test_case": case.name, "scenario": scenario,
+                         "requests": names, "start": _iso(w[0]) if w else None, "end": _iso(w[1]) if w else None,
+                         **self._cycles(case)})
         provs = self._providers(case)
         if provs:
             starts, ends = [], []
@@ -155,6 +168,14 @@ class LocalReports:
             rows.append({"kind": "swebench", "run_id": run_id, "test_case": case.name, "scenario": scenario,
                          "requests": names, "start": swe.get("start"), "end": swe.get("end")})
         return rows
+
+    @staticmethod
+    def _cycles(case: Path) -> dict:
+        by = {r[1]: r for r in _rows(case / "locust_stats.csv") if len(r) > 3}
+        cycle = by.get(CYCLE_ROW)
+        return {"cycles": _num(cycle[2], True) if cycle else None,
+                "failed_cycles": _num(cycle[3], True) if cycle else None,
+                "failed_starts": sum(_num(by[n][3], True) or 0 for n in START_ROWS if n in by)}
 
     @staticmethod
     def _providers(case: Path) -> list[Path]:
@@ -296,6 +317,23 @@ class LocalReports:
                 row[c] = v if c in ("type", "name") else _num(v, c in INT_COLS)
             out.append(row)
         out.sort(key=lambda x: (x["name"] == "Aggregated", x["name"] or ""))
+        return out
+
+    def steady_rows(self, days, test_case=""):
+        """locust_stats_steady of every run, with its window start, as server.steady_rows."""
+        cutoff = None if not days else datetime.now(timezone.utc).timestamp() - days * 86400
+        out = []
+        for row in self.runs():
+            if row["kind"] != "locust" or not row["start"] or re.search(r"-warmup-[0-9]+$", row["test_case"]):
+                continue
+            if (test_case and row["test_case"] != test_case) or (cutoff and _ts(row["start"]) < cutoff):
+                continue
+            for r in self.summary(row["run_id"], row["test_case"], steady=True):
+                if r["name"] == "Aggregated":
+                    continue
+                out.append({"run_id": row["run_id"], "test_case": row["test_case"], "start": row["start"],
+                            **{k: r[k] for k in ("name", "request_count", "failure_count", "requests_per_sec", "avg_ms", *PCT_COLS)}})
+        out.sort(key=lambda x: (_ts(x["start"]), x["name"] or ""))
         return out
 
     def sandbox(self, run_id, test_case):
