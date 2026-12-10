@@ -33,6 +33,8 @@ spec:
           value: "${SUBSTRATE_ATESPACE}"
         - name: SUBSTRATE_TEMPLATE
           value: "${SUBSTRATE_TEMPLATE}"
+        - name: SUBSTRATE_ENV_API_ADDR
+          value: "${SUBSTRATE_ENV_API_ADDR}"
         - name: BENCHMARK_RUN_ID
           value: "${BENCHMARK_RUN_ID}"
         - name: BENCHMARK_RECORD_NAME
@@ -98,6 +100,10 @@ rules:
   verbs: ["get", "list", "watch"]
 - apiGroups: [""]
   resources: ["pods/portforward"]
+  verbs: ["get", "create"]
+- apiGroups: [""]
+  resources: ["serviceaccounts/token"]
+  resourceNames: ["ate-client"]
   verbs: ["create"]
 - apiGroups: ["ate.dev"]
   resources: ["workerpools"]

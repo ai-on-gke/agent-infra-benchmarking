@@ -39,7 +39,7 @@ from ..log import ON_CLOUD_RUN, log
 from ..process import output, stream
 from ..reports import run_info
 from ..scenarios.install import INSTALL, SANDBOX_CLASS, SUBSTRATE, control_plane, sandbox_class
-from . import jobs
+from . import jobs, node_probe
 from .sandbox_benchmark import ate_env
 
 MANIFEST = RUNNER_DIR.parent / "computesdk-bench" / "manifests" / "runner-job.yaml"
@@ -208,7 +208,8 @@ def render_stack(cluster: Cluster, sandbox_class: str, worker_count: int) -> str
         {
             "apiVersion": "v1",
             "kind": "Namespace",
-            "metadata": {"name": COMPUTESDK_ATESPACE},
+            # Lets ate-env-api through Substrate's default-deny ingress, as env's own manifest does.
+            "metadata": {"name": COMPUTESDK_ATESPACE, "labels": {"ate.dev/api-access": "true"}},
         },
         {
             "apiVersion": "ate.dev/v1",
@@ -223,13 +224,39 @@ def render_stack(cluster: Cluster, sandbox_class: str, worker_count: int) -> str
                 "sandboxClasses": [{"name": sandbox_class, "configRef": {"name": config_name}}],
                 "workerImage": f"ko://go.ate.dev/substrate/cmd/ateworker-{sandbox_class}",
                 "template": {
-                    "nodeSelector": {"benchmarking-worker": "true"},
+                    "nodeSelector": node_probe.NODE_SELECTOR,
                     "tolerations": [{"key": "ate.dev/sandboxClass", "operator": "Exists", "effect": "NoSchedule"}],
                 },
             },
         },
     ]
     return substrate.resolve(cluster, yaml.safe_dump_all(manifests, sort_keys=False))
+
+
+def sandboxed_nodes(cluster: Cluster) -> int:
+    """How many nodes the cluster's sandboxed pool has, one worker for each."""
+    selector = ",".join(f"{key}={value}" for key, value in node_probe.NODE_SELECTOR.items())
+    nodes = output(cluster.kubectl("get", "nodes", f"--selector={selector}", "-o=name")).split()
+    if not nodes:
+        raise ComputeSDKError(f"cluster {cluster.name} has no sandboxed nodes")
+    return len(nodes)
+
+
+def render_api(cli: ate_env.AteEnv, api_image: str) -> str:
+    """env's ate-env-api Deployment and Service, as `ate-env manifest` writes
+    them, in the namespace render_stack makes. The runner's provider reaches
+    environments through it at ate_env.API_ADDR."""
+    manifest = output(
+        cli(
+            "manifest",
+            f"--namespace={ate_env.NAMESPACE}",
+            f"--api-image={api_image}",
+            # Required by the command, but its WorkerPool is dropped for render_stack's.
+            "--worker-image=ko://go.ate.dev/substrate/cmd/ateworker-gvisor",
+        )
+    )
+    docs = [doc for doc in yaml.safe_load_all(manifest) if doc and doc["kind"] in ("Deployment", "Service")]
+    return yaml.safe_dump_all(docs, sort_keys=False)
 
 
 def render_template(
@@ -275,19 +302,28 @@ def deploy_computesdk_workload(
 ) -> None:
     """Deploys the ActorTemplate and worker pool for ComputeSDK workloads."""
     ate_env.check_client()
+    api_image = ate_env.pinned_image(image_repo, "ate-env-api")
     guest_image = ate_env.pinned_image(image_repo, "ate-env-guest")
     rootfs_image = images.pin(images.image_ref(images.COMPUTESDK_BENCH_IMAGES, image_repo, ROOTFS_IMAGE))
 
-    stack = render_stack(cluster, sandbox_class, 5)
+    stack = render_stack(cluster, sandbox_class, sandboxed_nodes(cluster))
 
     with ate_env.ate_env() as cli:
+        api = render_api(cli, api_image)
         template_yaml = render_template(cli, cluster, guest_image, rootfs_image, actor_memory, actor_cpu)
 
     stream(cluster.kubectl("apply", "-f", "-"), input=stack)
-    worker_pool.wait_ready(cluster, name=COMPUTESDK_POOL, namespace=COMPUTESDK_ATESPACE)
 
     with workloads.kubectl_ate(cluster) as ate:
-        workloads.ensure_atespace(ate, COMPUTESDK_ATESPACE)
+        ate_env.grant_api(ate, COMPUTESDK_ATESPACE)
+        stream(cluster.kubectl("apply", "-f", "-"), input=api)
+        stream(
+            cluster.kubectl(
+                "rollout", "status", f"deployment/{ate_env.API}", f"--timeout={ate_env.DEFAULT_TIMEOUT_SECS}s",
+                namespace=ate_env.NAMESPACE,
+            )
+        )
+        worker_pool.wait_ready(cluster, name=COMPUTESDK_POOL, namespace=COMPUTESDK_ATESPACE)
         workloads.delete_template(ate, COMPUTESDK_TEMPLATE, COMPUTESDK_ATESPACE)
         stream(ate("create", "actor-template", "-f", "-"), input=template_yaml)
         workloads.wait_golden_snapshot(ate, cluster, COMPUTESDK_TEMPLATE, 300, COMPUTESDK_ATESPACE, (COMPUTESDK_ATESPACE, COMPUTESDK_POOL))
@@ -354,6 +390,7 @@ def run(
         "BENCHMARK_CONCURRENCY": str(options["concurrency"]),
         "SUBSTRATE_ATESPACE": COMPUTESDK_ATESPACE,
         "SUBSTRATE_TEMPLATE": COMPUTESDK_TEMPLATE,
+        "SUBSTRATE_ENV_API_ADDR": ate_env.API_ADDR,
         "BENCHMARK_RUN_ID": run_id,
         "BENCHMARK_RECORD_NAME": name,
         "BENCHMARK_CASE": test_case or name,

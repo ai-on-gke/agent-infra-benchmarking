@@ -24,6 +24,7 @@ from __future__ import annotations
 import functools
 import re
 import shutil
+import subprocess
 import tempfile
 from contextlib import contextmanager
 from typing import Callable, Iterator
@@ -48,6 +49,8 @@ ENV_ATESPACE = "ate-env"
 API = "ate-env-api"
 API_PORT = 7777
 API_ADDR = f"{API}.{NAMESPACE}.svc.cluster.local:{API_PORT}"
+# Substrate's name for ate-env-api, which env's manifest runs as the namespace's default ServiceAccount.
+API_PRINCIPAL = f"user:system:serviceaccount:{NAMESPACE}:default"
 # In ENV_ATESPACE, as env looks a template up in the environment's atespace.
 TEMPLATE = "py312"
 # ate-env manifest's name for the template's pool.
@@ -115,6 +118,25 @@ def ate_env() -> Iterator[AteEnv]:
         binary = f"{tmp}/ate-env"
         stream(["go", "build", "-o", binary, "./cmd/ate-env"], cwd=ENV_DIR)
         yield lambda *args: [binary, *args]
+
+
+def grant_api(ate: workloads.KubectlAte, atespace: str = ENV_ATESPACE) -> None:
+    """Creates atespace and makes ate-env-api an editor of it, as env's README
+    has a Substrate administrator do before deploying it: ate-env-api fails to
+    start without access to it. An access policy the atespace already has is
+    kept, and refused if it lacks ate-env-api."""
+    workloads.ensure_atespace(ate, atespace)
+    policy = yaml.safe_dump({"bindings": [{"role": "editor", "members": [API_PRINCIPAL]}]})
+    created = subprocess.run(
+        ate("create", "access-policy", "-a", atespace, "-f", "-"), input=policy, text=True, capture_output=True
+    )
+    if not created.returncode:
+        return
+    existing = subprocess.run(ate("get", "access-policy", "-a", atespace, "-o", "yaml"), text=True, capture_output=True)
+    if existing.returncode:
+        raise EnvError(f"cannot create atespace {atespace}'s access policy: {created.stderr.strip()}")
+    if API_PRINCIPAL not in existing.stdout:
+        raise EnvError(f"atespace {atespace}'s access policy does not bind {API_PRINCIPAL}; add it as an editor")
 
 
 def render_stack(cli: AteEnv, cluster: Cluster, sandbox_class: str, worker_count: int, api_image: str) -> str:
@@ -205,18 +227,18 @@ def deploy(
         template = render_template(cli, cluster, sandbox_class, guest_image, rootfs_image, actor_memory, actor_cpu)
 
     worker_pool.delete(cluster, timeout, POOL, NAMESPACE)
-    log(f"env: deploying {API} and {POOL} (replicas={worker_count}, sandbox_class={sandbox_class}) in {NAMESPACE}")
-    stream(cluster.kubectl("apply", "-f", "-"), input=stack)
-    stream(cluster.kubectl("rollout", "status", f"deployment/{API}", f"--timeout={timeout}s", namespace=NAMESPACE))
-    worker_pool.wait_ready(cluster, timeout, POOL, NAMESPACE)
-
-    log(
-        f"env: registering {ENV_ATESPACE}/{TEMPLATE} (rootfs={rootfs_image}, actor_memory={actor_memory},"
-        f" actor_cpu={actor_cpu},"
-        f" bucket=gs://{cluster.bucket}/{ENV_ATESPACE}/{TEMPLATE}/)"
-    )
     with workloads.kubectl_ate(cluster) as ate:
-        workloads.ensure_atespace(ate, ENV_ATESPACE)
+        grant_api(ate)
+        log(f"env: deploying {API} and {POOL} (replicas={worker_count}, sandbox_class={sandbox_class}) in {NAMESPACE}")
+        stream(cluster.kubectl("apply", "-f", "-"), input=stack)
+        stream(cluster.kubectl("rollout", "status", f"deployment/{API}", f"--timeout={timeout}s", namespace=NAMESPACE))
+        worker_pool.wait_ready(cluster, timeout, POOL, NAMESPACE)
+
+        log(
+            f"env: registering {ENV_ATESPACE}/{TEMPLATE} (rootfs={rootfs_image}, actor_memory={actor_memory},"
+            f" actor_cpu={actor_cpu},"
+            f" bucket=gs://{cluster.bucket}/{ENV_ATESPACE}/{TEMPLATE}/)"
+        )
         # Templates are immutable. Deleting one also deletes its golden actor and snapshot.
         workloads.delete_template(ate, TEMPLATE, ENV_ATESPACE)
         stream(ate("create", "actor-template", "-f", "-"), input=template)

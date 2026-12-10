@@ -57,7 +57,7 @@ from ..reports import summary
 from ..scenarios.bare_metal import BARE_METAL
 from ..scenarios.batches import batch_key, batches, cluster_keys
 from ..scenarios.file import SCENARIOS_FILE, load_scenarios
-from ..scenarios.install import AGENT_SANDBOX, SUBSTRATE, control_plane, sandbox_class
+from ..scenarios.install import AGENT_SANDBOX, SUBSTRATE, control_plane, podcert, sandbox_class
 from ..scenarios.repeats import record_names, run_names, shares_cluster, warmup_names
 from ..scenarios.select import select
 from ..scenarios.variants import grouped
@@ -682,6 +682,7 @@ def run_on_dev_infra(args: argparse.Namespace, cases: dict[str, dict]) -> list[s
         elif control_plane(case) == SUBSTRATE:
             builder.renew_logins()
             record = dev_infra.install_substrate(record, sandbox_class(case) == "microvm")
+            substrate.tune_podcert(cluster, podcert(case))
         run_repeats(
             name,
             case,
@@ -766,6 +767,7 @@ def run_on_own_infra(args: argparse.Namespace, cases: dict[str, dict]) -> list[s
                 elif control_plane(case) == SUBSTRATE:
                     builder.renew_logins()
                     substrate.install(cluster, sandbox_class(case) == "microvm")
+                    substrate.tune_podcert(cluster, podcert(case))
                 yield cluster
             finally:
                 if pulls:
