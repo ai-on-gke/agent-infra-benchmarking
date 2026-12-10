@@ -388,6 +388,18 @@ def run(
         local_dir = reports.REPORTS_DIR / run_id / name
         readme_path = local_dir / "README.md"
         summary_file = local_dir / "summary.json"
+        summary_jsonl = local_dir / "summary.jsonl"
         report_file = local_dir / "report.txt"
         if not readme_path.is_file() and (summary_file.is_file() or report_file.is_file()):
             readme_path.write_text(generate_readme(summary_file, report_file, run_id, name))
+        if summary_file.is_file():
+            try:
+                data = json.loads(summary_file.read_text())
+                jsonl_content = json.dumps(data) + "\n"
+                if not summary_jsonl.is_file():
+                    summary_jsonl.write_text(jsonl_content)
+                if bucket:
+                    from google.cloud import storage
+                    storage.Client().bucket(bucket).blob(f"{report_prefix}/{run_id}/{name}/summary.jsonl").upload_from_string(jsonl_content)
+            except Exception as e:
+                log(f"swebench: could not prepare summary.jsonl: {e}", "WARNING")

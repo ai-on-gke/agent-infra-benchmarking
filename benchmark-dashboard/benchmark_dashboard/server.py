@@ -76,7 +76,8 @@ def bq_datasets() -> list[dict]:
         for ds in client().list_datasets():
             tables = {t.table_id for t in client().list_tables(ds.dataset_id)}
             if REQUIRED_VIEWS <= tables:
-                out.append({"id": ds.dataset_id, "sandbox": "sandbox_benchmark_comparison" in tables})
+                out.append({"id": ds.dataset_id, "sandbox": "sandbox_benchmark_comparison" in tables,
+                            "swebench": "swebench_summary" in tables})
         return out
 
     return cached(("datasets",), run)
@@ -93,7 +94,7 @@ def datasets() -> list[dict]:
         except Exception as e:  # noqa: BLE001 - shown in the UI
             state["bq_error"] = f"{type(e).__name__}: {e}"
     if state["local"] is not None:
-        out = out + [{"id": LOCAL, "sandbox": True, "local": str(state["local"].root)}]
+        out = out + [{"id": LOCAL, "sandbox": True, "swebench": True, "local": str(state["local"].root)}]
     return out
 
 
@@ -142,6 +143,19 @@ def api_runs(dataset: str):
           FROM {table(dataset, "sandbox_benchmark_run")}
           GROUP BY run_id, test_case
         """)
+    if any(d["id"] == dataset and d.get("swebench") for d in datasets()):
+        rows = rows + query(f"""
+          SELECT 'swebench' AS kind, run_id, test_case, scenario,
+            ARRAY(
+              SELECT DISTINCT COALESCE(s.name, s.event)
+              FROM UNNEST(stats) AS s
+              WHERE COALESCE(s.name, s.event) IS NOT NULL
+              ORDER BY 1
+            ) AS requests,
+            SAFE.PARSE_TIMESTAMP('%Y%m%dT%H%M%SZ', UPPER(REGEXP_EXTRACT(run_id, r'(\\d{{8}}t\\d{{6}}z?)'))) AS start,
+            CAST(NULL AS TIMESTAMP) AS `end`
+          FROM {table(dataset, "swebench_summary")}
+        """)
     return group_runs(rows)
 
 
@@ -153,7 +167,11 @@ def group_runs(rows: list[dict]) -> list[dict]:
     for run in runs.values():
         run["cases"].sort(key=lambda c: c["start"] or "")
         starts = [c["start"] for c in run["cases"] if c["start"]]
-        run["start"] = min(starts) if starts else None
+        if starts:
+            run["start"] = min(starts)
+        else:
+            m = re.search(r"(\d{4})(\d{2})(\d{2})t(\d{2})(\d{2})(\d{2})", run["run_id"], re.I)
+            run["start"] = f"{m[1]}-{m[2]}-{m[3]}T{m[4]}:{m[5]}:{m[6]}Z" if m else None
     # run-YYYYMMDDtHHMMSSz sorts by time; a named run without a start goes last.
     return sorted(runs.values(), key=lambda r: (r["start"] or "", r["run_id"]), reverse=True)
 
@@ -231,6 +249,21 @@ def api_sandbox(dataset: str, run_id: str, test_case: str):
       WHERE run_id = @run_id AND test_case = @test_case
       ORDER BY test, metric, provider
     """, run_id=run_id, test_case=test_case)
+
+
+@app.get("/api/swebench")
+def api_swebench(dataset: str, run_id: str, test_case: str):
+    if dataset == LOCAL and state["local"]:
+        return local_call(state["local"].swebench, run_id, test_case)
+    rows = query(f"""
+      SELECT *
+      FROM {table(dataset, "swebench_summary")}
+      WHERE run_id = @run_id AND test_case = @test_case
+      LIMIT 1
+    """, run_id=run_id, test_case=test_case)
+    if not rows:
+        raise HTTPException(404, f"swebench case not found: {run_id}/{test_case}")
+    return rows[0]
 
 
 @app.post("/api/refresh")

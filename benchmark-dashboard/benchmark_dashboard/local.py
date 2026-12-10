@@ -26,7 +26,7 @@ INT_COLS = {"request_count", "failure_count", "user_count"}
 SANDBOX_TOTAL = ["Workspace Creation", "Suspend", "Resume", "Dependency Installation", "Environment Setup", "Code Execution", "Cleanup"]
 # A run or case directory name: it must not start with a dot, so "." and ".." can
 # never leave the reports directory.
-SAFE = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]*")
+SAFE_PART = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]*")
 
 log = logging.getLogger(__name__)
 
@@ -70,46 +70,73 @@ class LocalReports:
 
     # ---------- discovery ----------
     def case_dir(self, run_id: str, test_case: str) -> Path:
-        if not (SAFE.fullmatch(run_id) and SAFE.fullmatch(test_case)):
+        run_parts = run_id.split("/")
+        if not (all(SAFE_PART.fullmatch(p) for p in run_parts) and SAFE_PART.fullmatch(test_case)):
             raise NotFound(f"{run_id}/{test_case}")
-        d = self.root / run_id / test_case
+        d = (self.root / run_id / test_case).resolve()
+        try:
+            d.relative_to(self.root.resolve())
+        except ValueError:
+            raise NotFound(f"{run_id}/{test_case}")
         if not d.is_dir():
             raise NotFound(f"{run_id}/{test_case}")
         return d
+
+    def _is_case(self, case: Path) -> bool:
+        if (case / "locust_stats_history.csv").exists():
+            return True
+        if self._swebench_report(case):
+            return True
+        if self._providers(case):
+            return True
+        return False
 
     def runs(self) -> list[dict]:
         rows = []
         if not self.root.is_dir():
             return rows
-        for run in sorted(p for p in self.root.iterdir() if p.is_dir() and self._listable(p)):
+        for p in sorted(p for p in self.root.iterdir() if p.is_dir() and self._listable(p)):
             try:
-                cases = sorted(p for p in run.iterdir() if p.is_dir() and self._listable(p))
+                subdirs = sorted(s for s in p.iterdir() if s.is_dir() and self._listable(s))
             except OSError as e:
-                log.warning("skipping %s: %s", run, e)
+                log.warning("skipping %s: %s", p, e)
                 continue
-            for case in cases:
-                try:
-                    rows.extend(self._case_rows(run, case))
-                except Exception as e:  # noqa: BLE001 - one unreadable case must not hide the others
-                    log.warning("skipping %s/%s: %s: %s", run.name, case.name, type(e).__name__, e)
+            for s in subdirs:
+                if self._is_case(s):
+                    try:
+                        rows.extend(self._case_rows(p.name, s))
+                    except Exception as e:
+                        log.warning("skipping %s/%s: %s", p.name, s.name, e)
+                else:
+                    try:
+                        cases = sorted(c for c in s.iterdir() if c.is_dir() and self._listable(c))
+                    except OSError:
+                        continue
+                    for c in cases:
+                        if self._is_case(c):
+                            run_id = f"{p.name}/{s.name}"
+                            try:
+                                rows.extend(self._case_rows(run_id, c))
+                            except Exception as e:
+                                log.warning("skipping %s/%s: %s", run_id, c.name, e)
         return rows
 
     @staticmethod
     def _listable(path: Path) -> bool:
         """Only names case_dir accepts are listed, so every listed case can be opened."""
-        if SAFE.fullmatch(path.name):
+        if SAFE_PART.fullmatch(path.name):
             return True
         log.warning("skipping %s: a run or case name may only have letters, digits, '.', '_' and '-', "
                     "and must not start with '.'", path)
         return False
 
-    def _case_rows(self, run: Path, case: Path) -> list[dict]:
+    def _case_rows(self, run_id: str, case: Path) -> list[dict]:
         rows = []
         scenario = re.sub(r"-[0-9]+$", "", case.name)
         if (case / "locust_stats_history.csv").exists():
             w = self._window(case)
             names = sorted({r[3] for r in _rows(case / "locust_stats_history.csv") if len(r) > 3 and r[3] != "Aggregated"})
-            rows.append({"kind": "locust", "run_id": run.name, "test_case": case.name, "scenario": scenario,
+            rows.append({"kind": "locust", "run_id": run_id, "test_case": case.name, "scenario": scenario,
                          "requests": names, "start": _iso(w[0]) if w else None, "end": _iso(w[1]) if w else None})
         provs = self._providers(case)
         if provs:
@@ -118,14 +145,33 @@ class LocalReports:
                 for r in self._jsonl(p / "sandbox_benchmark_run.jsonl"):
                     starts.append(r.get("started")); ends.append(r.get("ended"))
             starts = [s for s in starts if s]; ends = [e for e in ends if e]
-            rows.append({"kind": "sandbox", "run_id": run.name, "test_case": case.name, "scenario": scenario,
+            rows.append({"kind": "sandbox", "run_id": run_id, "test_case": case.name, "scenario": scenario,
                          "requests": [p.name for p in provs],
                          "start": min(starts, key=_ts) if starts else None, "end": max(ends, key=_ts) if ends else None})
+        swe = self._swebench_report(case)
+        if swe:
+            stats = swe.get("stats") or []
+            names = sorted({s.get("name") or s.get("event") for s in stats if (s.get("name") or s.get("event"))})
+            rows.append({"kind": "swebench", "run_id": run_id, "test_case": case.name, "scenario": scenario,
+                         "requests": names, "start": swe.get("start"), "end": swe.get("end")})
         return rows
 
     @staticmethod
     def _providers(case: Path) -> list[Path]:
         return sorted(p for p in case.iterdir() if p.is_dir() and (p / "sandbox_benchmark_runs.jsonl").exists())
+
+    @staticmethod
+    def _swebench_report(case: Path) -> dict | None:
+        for fname in ("summary.json", "report.json", "swe-summary.json", "r2e-summary.json"):
+            p = case / fname
+            if p.exists():
+                try:
+                    data = json.loads(p.read_text())
+                    if isinstance(data, dict):
+                        return data
+                except Exception as e:
+                    log.warning("%s: failed to read swebench json: %s", p, e)
+        return None
 
     @staticmethod
     def _jsonl(path: Path) -> list[dict]:
@@ -285,3 +331,10 @@ class LocalReports:
                             "runs": len(vals), "test_runs": tests[test][0], "failed_runs": tests[test][1]})
         out.sort(key=lambda x: (x["test"], x["metric"], x["provider"]))
         return out
+
+    def swebench(self, run_id, test_case):
+        case = self.case_dir(run_id, test_case)
+        swe = self._swebench_report(case)
+        if not swe:
+            raise NotFound(f"{run_id}/{test_case} (summary.json / report.json)")
+        return swe
