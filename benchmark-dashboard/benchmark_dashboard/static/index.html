@@ -358,7 +358,7 @@ function renderRuns() {
       html.push(`<div class="case ${on ? "on" : ""}" data-k="${encodeURIComponent(`${ds}|${run.run_id}|${c.test_case}`)}">
         <span class="sw" style="width:10px;height:10px;border-radius:2px;flex:none;background:${on ? color(s) : "transparent"};border:1px solid ${on ? "transparent" : "var(--border)"}"></span>
         <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis">${c.test_case}</span>
-        ${ratioTag(c)}${c.kind === "sandbox" ? `<span class="tag">sandbox</span>` : ""}</div>`);
+        ${ratioTag(c)}${c.kind === "sandbox" ? `<span class="tag">sandbox</span>` : ""}${c.kind === "swebench" ? `<span class="tag">swebench</span>` : ""}</div>`);
     }
     for (const t of missing) {
       const title = h.newest ? "No results yet: still running, or it failed before writing any." : "No results: the case most likely failed before writing any. The run's logs say why.";
@@ -452,7 +452,11 @@ async function ensureData(s) {
     if (!d.summary) jobs.push(api("/api/summary", { ...p, steady: "true" }).then(r => d.summary = r));
     if ($("pernode").checked && S.selected.filter(x => x.kind === "locust").length === 1 && !d.poolNodes)
       jobs.push(api("/api/pool", { ...p, per_node: "true" }).then(r => d.poolNodes = r));
-  } else if (!d.sandbox) jobs.push(api("/api/sandbox", p).then(r => d.sandbox = r));
+  } else if (s.kind === "sandbox") {
+    if (!d.sandbox) jobs.push(api("/api/sandbox", p).then(r => d.sandbox = r));
+  } else if (s.kind === "swebench") {
+    if (!d.swebench) jobs.push(api("/api/swebench", p).then(r => d.swebench = r));
+  }
   await Promise.all(jobs);
   return d;
 }
@@ -516,6 +520,7 @@ function card(id, title, sub, wide) {
 async function refreshCharts() {
   const locust = S.selected.filter(s => s.kind === "locust");
   const sandbox = S.selected.filter(s => s.kind === "sandbox");
+  const swebench = S.selected.filter(s => s.kind === "swebench");
   if (!S.selected.length) {
     $("content").innerHTML = `<div class="hint">Pick a case from the runs list to start. Add more to overlay them.</div>`;
     $("content").dataset.sig = "";  // the cards are gone: the next selection must build them again
@@ -542,6 +547,12 @@ async function refreshCharts() {
       `</div>`);
   }
   if (sandbox.length) parts.push(`<div class="grid"><div class="card wide"><h3>Sandbox benchmark by metric</h3><div class="sub" id="c-sbx-sub"></div><div class="chart" id="c-sbx"></div></div><div class="card wide"><h3>Sandbox benchmark</h3><div class="sub">Mean ms (± population stddev) per test, metric and provider</div><div class="tablewrap" id="t-sbx"><div class="empty">Loading…</div></div></div></div>`);
+  if (swebench.length) parts.push(`<div class="grid">
+    <div class="card wide"><h3>SWE-bench KPI & Task Outcome</h3><div class="sub">Mode, task success rate, reward rate, and total duration</div><div class="tablewrap" id="t-swe-kpi"><div class="empty">Loading…</div></div></div>
+    <div class="card wide"><h3>SWE-bench Operation Latencies</h3><div class="sub">p50, p90, p95 and max per event/operation (ms)</div><div class="chart" id="c-swe-lat"></div></div>
+    <div class="card wide" id="c-swe-rl-card"><h3>RL Step Breakdown & Bottleneck</h3><div class="sub" id="c-swe-rl-sub">Environment wait vs rollout generation latency</div><div class="chart" id="c-swe-rl"></div></div>
+    <div class="card wide"><h3>SWE-bench Operation Latency Breakdown</h3><div class="sub">Detailed event statistics across runs (p50, p90, p95, max)</div><div class="tablewrap" id="t-swe-stats"><div class="empty">Loading…</div></div></div>
+  </div>`);
   // Keep chart DOM when the structure is unchanged, so Plotly.react keeps zoom.
   const sig = parts.join("");
   if ($("content").dataset.sig !== sig) { $("content").innerHTML = sig; $("content").dataset.sig = sig; }
@@ -551,6 +562,7 @@ async function refreshCharts() {
   const D = new Map(S.selected.map((s, i) => [key(s), datas[i]]));
   if (locust.length) drawLocust(locust, D);
   if (sandbox.length) drawSandbox(sandbox, D);
+  if (swebench.length) drawSwebench(swebench, D);
 }
 
 function drawLocust(locust, D) {
@@ -692,6 +704,137 @@ function drawSandbox(sandbox, D) {
   h.push(`</tbody></table>`);
   const el = $("t-sbx");
   if (el) el.innerHTML = h.join("");
+}
+
+function drawSwebench(swebench, D) {
+  // 1. KPI Table
+  const kpiRows = [`<table><thead><tr><th>case / run</th><th>mode</th><th>tasks</th><th>failed</th><th>rewarded</th><th>reward rate</th><th>duration</th><th>working set hit %</th></tr></thead><tbody>`];
+  swebench.forEach((s) => {
+    const d = D.get(key(s))?.swebench || {};
+    const mode = d.mode || d.run_mode || "—";
+    const tasks = d.tasks ?? "—";
+    const failed = d.failed ?? 0;
+    const rewarded = d.rewarded ?? 0;
+    const rate = d.reward_rate != null ? (d.reward_rate * 100).toFixed(1) + "%" : "—";
+    const dur = d.run_ms != null ? (d.run_ms / 1000).toFixed(1) + "s" : "—";
+    const ws = d.working_set_hit_rate != null ? (d.working_set_hit_rate * 100).toFixed(1) + "%" : (d.working_set_hits != null ? `${d.working_set_hits}/${(d.working_set_hits + (d.working_set_misses || 0))}` : "—");
+    kpiRows.push(`<tr><td><span class="sw" style="background:${color(s)}"></span><b>${label(s)}</b></td><td>${mode}</td><td>${tasks}</td><td>${failed ? `<span class="delta-up">${failed}</span>` : "0"}</td><td>${rewarded ? `<span class="delta-down">${rewarded}</span>` : "0"}</td><td><b>${rate}</b></td><td>${dur}</td><td>${ws}</td></tr>`);
+  });
+  kpiRows.push(`</tbody></table>`);
+  const kpiEl = $("t-swe-kpi");
+  if (kpiEl) kpiEl.innerHTML = kpiRows.join("");
+
+  // 2. Latency Chart (Grouped bars across operations)
+  const allStats = swebench.flatMap(s => (D.get(key(s))?.swebench?.stats || []));
+  const events = [...new Set(allStats.map(st => st.name || st.event).filter(Boolean))].sort();
+  const latTraces = [];
+  swebench.forEach((s) => {
+    const data = D.get(key(s))?.swebench;
+    const stats = data?.stats || [];
+    const statMap = new Map(stats.map(st => [st.name || st.event, st]));
+    const p50s = events.map(e => statMap.get(e)?.p50_ms ?? null);
+    const p95s = events.map(e => statMap.get(e)?.p95_ms ?? null);
+    const c = color(s);
+    latTraces.push({
+      type: "bar",
+      name: `${label(s)} (p50)`,
+      x: events,
+      y: p50s,
+      marker: { color: c },
+      hovertemplate: `%{y:,.1f} ms<extra>${label(s)} · p50</extra>`,
+    });
+    if (swebench.length === 1) {
+      latTraces.push({
+        type: "bar",
+        name: `${label(s)} (p95)`,
+        x: events,
+        y: p95s,
+        marker: { color: css("--s2") },
+        hovertemplate: `%{y:,.1f} ms<extra>${label(s)} · p95</extra>`,
+      });
+    }
+  });
+  const latLayout = baseLayout("ms", {
+    barmode: "group",
+    hovermode: "closest",
+    xaxis: { linecolor: css("--border") },
+  });
+  if ($("logy").checked) {
+    latLayout.yaxis = { ...latLayout.yaxis, type: "log", rangemode: undefined, title: { text: "ms (log)", font: { size: 11 } } };
+  }
+  plot("c-swe-lat", latTraces, latLayout);
+
+  // 3. RL Step Breakdown Chart
+  const hasRL = swebench.some(s => D.get(key(s))?.swebench?.rl_step_breakdown);
+  const rlCard = $("c-swe-rl-card");
+  if (rlCard) {
+    if (!hasRL) {
+      rlCard.style.display = "none";
+    } else {
+      rlCard.style.display = "";
+      const rlNames = swebench.map(s => label(s));
+      const rolloutGen = swebench.map(s => D.get(key(s))?.swebench?.rl_step_breakdown?.rollout_gen_p50_ms ?? 0);
+      const envWait = swebench.map(s => D.get(key(s))?.swebench?.rl_step_breakdown?.env_wait_p50_ms ?? 0);
+      const rlTraces = [
+        { type: "bar", name: "Rollout Gen (ms)", x: rlNames, y: rolloutGen, marker: { color: css("--s1") }, hovertemplate: `%{y:,.1f} ms<extra>Rollout Gen p50</extra>` },
+        { type: "bar", name: "Env Wait (ms)", x: rlNames, y: envWait, marker: { color: css("--s3") }, hovertemplate: `%{y:,.1f} ms<extra>Env Wait p50</extra>` },
+      ];
+      const rlLayout = baseLayout("ms", {
+        barmode: "stack",
+        hovermode: "closest",
+        xaxis: { linecolor: css("--border") },
+      });
+      plot("c-swe-rl", rlTraces, rlLayout);
+
+      const subEl = $("c-swe-rl-sub");
+      if (subEl) {
+        const details = swebench.map(s => {
+          const rl = D.get(key(s))?.swebench?.rl_step_breakdown;
+          return rl ? `${label(s)}: overhead ${rl.env_overhead_pct ?? 0}%, bottleneck: ${rl.dominant_bottleneck || "none"}` : null;
+        }).filter(Boolean);
+        subEl.textContent = details.join(" | ");
+      }
+    }
+  }
+
+  // 4. Detailed Event Stats Table with deltas
+  const statsCols = [
+    ["count", "count", 0, false],
+    ["failed", "failed", 0, true],
+    ["p50_ms", "p50 ms", 1, true],
+    ["p90_ms", "p90 ms", 1, true],
+    ["p95_ms", "p95 ms", 1, true],
+    ["max_ms", "max ms", 1, true],
+  ];
+  const statTable = [`<table><thead><tr><th>operation / case</th>${statsCols.map(c => `<th>${c[1]}</th>`).join("")}</tr></thead><tbody>`];
+  const baseData = D.get(key(swebench[0]))?.swebench?.stats || [];
+  for (const ev of events) {
+    const baseStat = baseData.find(st => (st.name || st.event) === ev);
+    swebench.forEach((s, idx) => {
+      const stats = D.get(key(s))?.swebench?.stats || [];
+      const st = stats.find(x => (x.name || x.event) === ev);
+      if (idx === 0 && swebench.length > 1) {
+        statTable.push(`<tr><td colspan="${statsCols.length + 1}" style="padding-top:10px"><b>${ev}</b></td></tr>`);
+      }
+      statTable.push(`<tr><td>${swebench.length > 1 ? "" : `<b>${ev}</b> `}<span class="sw" style="background:${color(s)}"></span>${label(s)}</td>`);
+      for (const [col, , dp, lowerBetter] of statsCols) {
+        const val = st ? st[col] : null;
+        let delta = "";
+        if (idx > 0 && baseStat && val != null && baseStat[col]) {
+          const pct = ((val - baseStat[col]) / baseStat[col]) * 100;
+          if (Math.abs(pct) >= 0.5) {
+            const worse = lowerBetter ? pct > 0 : pct < 0;
+            delta = ` <small class="${worse ? "delta-up" : "delta-down"}">${pct > 0 ? "+" : ""}${pct.toFixed(1)}%</small>`;
+          }
+        }
+        statTable.push(`<td>${fmt(val, dp)}${delta}</td>`);
+      }
+      statTable.push(`</tr>`);
+    });
+  }
+  statTable.push(`</tbody></table>`);
+  const statsEl = $("t-swe-stats");
+  if (statsEl) statsEl.innerHTML = statTable.join("");
 }
 
 // ---------- trends ----------
@@ -883,7 +1026,18 @@ $("theme").onclick = () => {
     const c = findCase(d, run_id, test_case);
     if (c && S.selected.length < MAX_SEL) S.selected.push({ dataset: d, run_id, test_case, kind: c.kind, requests: c.requests || [], start: c.start, end: c.end, slot: nextSlot() });
   }
-  setMode(["trends", "compare"].includes(h.get("mode")) ? h.get("mode") : "runs");
+  const mode = ["trends", "compare"].includes(h.get("mode")) ? h.get("mode") : "runs";
+  if (mode === "runs" && S.selected.length === 0) {
+    const runs = S.runs[ds] || [];
+    for (const r of runs) {
+      const c = r.cases.find(x => !WARM.test(x.test_case)) || r.cases[0];
+      if (c) {
+        S.selected.push({ dataset: ds, run_id: r.run_id, test_case: c.test_case, kind: c.kind, requests: c.requests || [], start: c.start, end: c.end, slot: nextSlot() });
+        break;
+      }
+    }
+  }
+  setMode(mode);
 })();
 </script>
 </body>
