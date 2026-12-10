@@ -24,6 +24,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 
 from . import benchmarks
@@ -128,7 +129,11 @@ def cluster_settings(config: ClusterConfig, project_id: str, region: str, zone: 
         deployment = config.deployment(Deployment(Path(tmp)), execution(named, zone=zone))
         env = data_env(deployment.data)
         init = ["terraform", f"-chdir={deployment.config}", "init", "-input=false", "-no-color"]
-        proc = subprocess.run(init, capture_output=True, text=True, env=environ(env))
+        for attempt in range(1, 4):
+            proc = subprocess.run(init, capture_output=True, text=True, env=environ(env))
+            if proc.returncode == 0:
+                break
+            time.sleep(1)
         if proc.returncode:
             raise ValueError(f"terraform init failed: {proc.stderr.strip() or proc.stdout.strip()}")
         expression = "jsonencode({" + ", ".join(f"{name} = var.{name}" for name in sorted(declared)) + "})"

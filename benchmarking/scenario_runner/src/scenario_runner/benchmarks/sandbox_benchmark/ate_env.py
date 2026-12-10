@@ -193,6 +193,9 @@ def render_template(
     )
     template = yaml.safe_load(manifest)
     template.pop("sandboxConfig", None)
+    if "snapshotConfig" in template:
+        template["snapshotConfig"].pop("storageLocation", None)
+        template["snapshotConfig"].pop("storage_location", None)
     template["workerSelector"] = {"matchLabels": POOL_LABELS}
     template["resources"] = {
         "limits": {
