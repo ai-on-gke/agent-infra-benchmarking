@@ -18,7 +18,7 @@
 #   python3 -m scenario_runner.cli.run --scenario glutton-substrate-gvisor ...
 #
 # A case's type is the key of the one mapping in it of the type's own keys,
-# `locust`, `sandbox-benchmark` or `noop`; the rest of the case is the
+# `locust`, `computesdk`, `swebench` or `noop`; the rest of the case is the
 # scenario-runner's. The type's module in
 # scenario_runner/src/scenario_runner/benchmarks/, '-' spelled '_', documents
 # the type's keys.
@@ -38,20 +38,6 @@
 # `timing`, instant by default or recorded, and the worker send the prompts of
 # the recording's turns.txt in place of the workload's own
 # (workloads/recorder/README.md).
-# For sandbox-benchmark: `tests` names ai-sandbox-benchmark's tests by function
-# name, run `runs` times each. `provider.name` runs them on substrate, the
-# default, local, e2b, daytona, modal, anthropic or openai. The cloud ones need
-# their API keys in the scenario-runner's environment,
-# sandbox_benchmark.PROVIDER_KEYS. substrate's `env-worker-count`,
-# `actor-memory` and `actor-cpu`, beside its name, size env's WorkerPool and its
-# environments; `actor-cpu` is "2" by default. e2b's, modal's and daytona's
-# `cpu` and `memory` size their sandboxes, theirs by default; e2b's in whole
-# vCPUs, through a template of that size it builds once, daytona's in whole vCPUs
-# and GiB; openai's `container-size` picks its tier, small, medium or large. The
-# cost sheet prices each sandbox at its size. A
-# case's variants' results are combined into one comparison, the first variant
-# the others are compared with: perf_results.csv, and with `cost-sheet: true`
-# cost_sheet.csv, the sandbox cost sheet.
 # `noop` is the scenario-runner's alone, and holds its `infra` and `install` at
 # most: it applies and destroys the case's cluster, and runs nothing on it.
 #
@@ -78,8 +64,7 @@
 # that may fail before a run of the case counts as failed, 0.01 by default. A
 # cycle fails on any of its calls, and an actor that could not be created
 # counts as a failed cycle. A run that completes no cycle, or whose load
-# generator raises any exception, fails too. For sandbox-benchmark it is the
-# share of test runs.
+# generator raises any exception, fails too.
 #
 # `repeats` is how the case is sampled, all of it optional:
 #   count    the runs that are measured, 1 by default; above 1 recorded as
@@ -100,8 +85,7 @@
 #                  installed with and the case's workers run on
 #   agent-sandbox  `sandbox-class`, gvisor only, the RuntimeClass its pods ask
 #                  for, which GKE Sandbox runs them in
-# locust runs on either, sandbox-benchmark's substrate provider on substrate,
-# and its others on any. microvm's guests boot on /dev/kvm, which the cluster
+# locust runs on either. microvm's guests boot on /dev/kvm, which the cluster
 # has with `infra.cluster.nested-virtualization: true` or on bare metal.
 # agent-sandbox's pods need `infra.cluster.gke-sandbox: true`, and the
 # scenario-runner fails the run if any of them is not in gVisor.
@@ -133,8 +117,7 @@
 #                           default
 #   default-machine-type    common's and mock-llm's default pool's,
 #                           c2-standard-16 by default
-# locust runs on common or mock-llm, sandbox-benchmark on common, and a noop on
-# any of them.
+# locust runs on common or mock-llm, and a noop on any of them.
 #
 # Varying the load or the pool means another case, so that every run is
 # reproducible from the name it is recorded under: benchmark-test-case is the
@@ -783,58 +766,6 @@ cases:
         resume-mode: explicit
         workload-name: glutton
         workload-template: glutton
-
-  # substrate against the cloud providers, and the sandbox cost sheet from
-  # their suspend and resume overheads. The sandboxes that can be sized are
-  # alike, 2 vCPU and 2 GiB; those that cannot say so. local, no sandbox at
-  # all, is the harness's own floor.
-  sandbox-benchmark:
-    # A warm-up would run every provider, paid ones too; warmup-runs is the
-    # cheaper way to warm them up.
-    repeats:
-      warmups: 0
-    sandbox-benchmark:
-      install:
-        substrate:
-          sandbox-class: gvisor
-      infra:
-        cluster:
-          sandboxed-nodes: 1
-          # The cost sheet prices substrate at its rates.
-          sandboxed-machine-type: n2-standard-16
-      cost-sheet: true
-      tests:
-      - test_suspend_resume
-      runs: 10
-      warmup-runs: 1
-    variants:
-      substrate:
-        sandbox-benchmark:
-          provider:
-            name: substrate
-            # The comparator starts every run at once, each in an environment
-            # of its own on a worker of its own: 10 sandboxes capped at 2 vCPU
-            # on the node's 16, which contend only while most are busy at once.
-            env-worker-count: 10
-            actor-cpu: "2"
-            actor-memory: 2Gi
-      # e2b, modal, daytona, anthropic and openai need E2B_API_KEY,
-      # MODAL_TOKEN_ID/MODAL_TOKEN_SECRET, DAYTONA_API_KEY, ANTHROPIC_API_KEY
-      # and OPENAI_API_KEY in the scenario-runner's environment.
-      # Not sized: no sandbox, the tests run in the comparator's own pod.
-      local: {sandbox-benchmark: {provider: {name: local}}}
-      e2b: {sandbox-benchmark: {provider: {name: e2b, cpu: "2", memory: 2Gi}}}
-      modal: {sandbox-benchmark: {provider: {name: modal, cpu: "2", memory: 2Gi}}}
-      daytona: {sandbox-benchmark: {provider: {name: daytona, cpu: "2", memory: 2Gi}}}
-      # Cannot be sized: Managed Agents' cloud environments take no cpu or
-      # memory, and give every session a sandbox of 2 vCPU and 4 GB.
-      anthropic: {sandbox-benchmark: {provider: {name: anthropic}}}
-      # Cannot be sized to match: OpenAI's hosted environments take only a
-      # container-size tier, none of them 2 vCPU and 2 GiB: small is 1 vCPU and
-      # 1 GB, medium, OpenAI's default and the nearest, 2 vCPU and 4 GB, and
-      # large 4 vCPU and 16 GB. See
-      # https://developers.openai.com/api/docs/guides/agents-api/environments/openai-hosted
-      openai: {sandbox-benchmark: {provider: {name: openai, container-size: medium}}}
 
   # ComputeSDK burst_TTI benchmark: measures cold sandbox creation, readiness,
   # and time to execute the first command under concurrent burst load. As the

@@ -519,16 +519,14 @@ class NeededImages(unittest.TestCase):
         import argparse
 
         from scenario_runner.control_planes import agent_sandbox, substrate
-        from scenario_runner.benchmarks.sandbox_benchmark import ate_env
         from scenario_runner import images
-        from scenario_runner.benchmarks import sandbox_benchmark
+        from scenario_runner.benchmarks import ate_env
 
         args = argparse.Namespace(no_deploy_workloads=False, image_repo="repo")
         with mock.patch.object(images, "tag", return_value="t"), \
              mock.patch.object(substrate, "build_version", return_value="v"), \
              mock.patch.object(agent_sandbox, "build_version", return_value="s"), \
-             mock.patch.object(ate_env, "build_version", return_value="e"), \
-             mock.patch.object(sandbox_benchmark, "test_names", return_value=None):  # fmt: skip
+             mock.patch.object(ate_env, "build_version", return_value="e"):  # fmt: skip
             return run.needed_images(args, cases)
 
     def test_locust_needs_its_the_workloads_and_substrate(self):
@@ -543,14 +541,13 @@ class NeededImages(unittest.TestCase):
         self.assertIn("repo/substrate/glutton:v", needed["substrate"])
         self.assertIn("repo/substrate/envoy-dataplane:v", needed["substrate"])
 
-    def test_sandbox_benchmark_needs_env_only_for_substrate(self):
-        options = {"tests": ["test_x"], "runs": 1}
+    def test_computesdk_needs_env_only_for_substrate(self):
         substrate = {"install": {"substrate": {"sandbox-class": "gvisor"}}}
-        case = {"type": "sandbox-benchmark", "sandbox-benchmark": {**options, **substrate}}
+        case = {"type": "computesdk", "computesdk": {"provider": "substrate", **substrate}}
         needed = self.needed({"a": case})
         self.assertEqual(set(needed), {"substrate", "env", "benchmark"})
         self.assertEqual(needed["env"], ["repo/env/ate-env-api:e", "repo/env/ate-env-guest:e"])
-        cloud = {**case, "sandbox-benchmark": {**options, "provider": {"name": "e2b"}}}
+        cloud = {"type": "computesdk", "computesdk": {"provider": "e2b"}}
         self.assertEqual(set(self.needed({"a": cloud})), {"benchmark"})
 
     def test_noop_needs_only_what_its_install_does(self):

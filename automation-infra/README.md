@@ -258,20 +258,13 @@ needs write access to the bucket; `Owner` of the project has it.
 The dataset is the deployment's name with underscores for hyphens. The views
 are the same as [substrate-bench-auto's](deployments/substrate-bench-auto/README.md#querying-the-reports),
 each a row per run and record. A view fails until a run has written the file it
-reads, so a sandbox-benchmark case's views work only after one has run.
+reads.
 
 Each glutton or openclaw run's steady-state latency:
 
 ```bash
 bq query --project_id="$PROJECT_ID" --use_legacy_sql=false \
   "SELECT run_id, test_case, requests_per_sec, p50_ms, p95_ms FROM ${DEPLOYMENT//-/_}.locust_stats_steady WHERE name = 'CycleTime' ORDER BY 1, 2"
-```
-
-Each sandbox-benchmark run's metrics, per provider:
-
-```bash
-bq query --project_id="$PROJECT_ID" --use_legacy_sql=false \
-  "SELECT run_id, test_case, test, provider, metric, mean_ms, stddev_ms FROM ${DEPLOYMENT//-/_}.sandbox_benchmark_comparison ORDER BY 1, 2, 3, 5, 4"
 ```
 
 ### Removing it

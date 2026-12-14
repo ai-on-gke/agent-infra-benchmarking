@@ -182,7 +182,7 @@ const S = {
   runs: {},          // dataset -> runs
   runErr: {},        // dataset -> why its runs could not be loaded
   selected: [],      // [{dataset, run_id, test_case, kind, requests, slot}]
-  data: {},          // key -> {latency, actors, pool, poolNodes, summary, summaryAll, sandbox}
+  data: {},          // key -> {latency, actors, pool, poolNodes, summary, summaryAll, swebench}
   request: null,
   pcts: [...DEFAULT_PCTS],
   mode: "runs",      // runs | trends | compare
@@ -358,7 +358,7 @@ function renderRuns() {
       html.push(`<div class="case ${on ? "on" : ""}" data-k="${encodeURIComponent(`${ds}|${run.run_id}|${c.test_case}`)}">
         <span class="sw" style="width:10px;height:10px;border-radius:2px;flex:none;background:${on ? color(s) : "transparent"};border:1px solid ${on ? "transparent" : "var(--border)"}"></span>
         <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis">${c.test_case}</span>
-        ${ratioTag(c)}${c.kind === "sandbox" ? `<span class="tag">sandbox</span>` : ""}${c.kind === "swebench" ? `<span class="tag">swebench</span>` : ""}</div>`);
+        ${ratioTag(c)}${c.kind === "swebench" ? `<span class="tag">swebench</span>` : ""}</div>`);
     }
     for (const t of missing) {
       const title = h.newest ? "No results yet: still running, or it failed before writing any." : "No results: the case most likely failed before writing any. The run's logs say why.";
@@ -452,8 +452,6 @@ async function ensureData(s) {
     if (!d.summary) jobs.push(api("/api/summary", { ...p, steady: "true" }).then(r => d.summary = r));
     if ($("pernode").checked && S.selected.filter(x => x.kind === "locust").length === 1 && !d.poolNodes)
       jobs.push(api("/api/pool", { ...p, per_node: "true" }).then(r => d.poolNodes = r));
-  } else if (s.kind === "sandbox") {
-    if (!d.sandbox) jobs.push(api("/api/sandbox", p).then(r => d.sandbox = r));
   } else if (s.kind === "swebench") {
     if (!d.swebench) jobs.push(api("/api/swebench", p).then(r => d.swebench = r));
   }
@@ -519,7 +517,6 @@ function card(id, title, sub, wide) {
 
 async function refreshCharts() {
   const locust = S.selected.filter(s => s.kind === "locust");
-  const sandbox = S.selected.filter(s => s.kind === "sandbox");
   const swebench = S.selected.filter(s => s.kind === "swebench");
   if (!S.selected.length) {
     $("content").innerHTML = `<div class="hint">Pick a case from the runs list to start. Add more to overlay them.</div>`;
@@ -546,7 +543,6 @@ async function refreshCharts() {
       `<div class="card wide"><h3>Steady-window summary</h3><div class="sub">locust_stats_steady, every request. Δ is against the first selected case; red = worse.</div><div class="tablewrap" id="t-sum"><div class="empty">Loading…</div></div></div>`,
       `</div>`);
   }
-  if (sandbox.length) parts.push(`<div class="grid"><div class="card wide"><h3>Sandbox benchmark by metric</h3><div class="sub" id="c-sbx-sub"></div><div class="chart" id="c-sbx"></div></div><div class="card wide"><h3>Sandbox benchmark</h3><div class="sub">Mean ms (± population stddev) per test, metric and provider</div><div class="tablewrap" id="t-sbx"><div class="empty">Loading…</div></div></div></div>`);
   if (swebench.length) parts.push(`<div class="grid">
     <div class="card wide"><h3>SWE-bench KPI & Task Outcome</h3><div class="sub">Mode, task success rate, reward rate, and total duration</div><div class="tablewrap" id="t-swe-kpi"><div class="empty">Loading…</div></div></div>
     <div class="card wide"><h3>SWE-bench Operation Latencies</h3><div class="sub">p50, p90, p95 and max per event/operation (ms)</div><div class="chart" id="c-swe-lat"></div></div>
@@ -561,7 +557,6 @@ async function refreshCharts() {
   try { datas = await Promise.all(S.selected.map(ensureData)); } catch (e) { return; }
   const D = new Map(S.selected.map((s, i) => [key(s), datas[i]]));
   if (locust.length) drawLocust(locust, D);
-  if (sandbox.length) drawSandbox(sandbox, D);
   if (swebench.length) drawSwebench(swebench, D);
 }
 
@@ -647,62 +642,6 @@ function drawSummary(locust, D) {
   }
   h.push(`</tbody></table>`);
   const el = $("t-sum");  // gone if the selection changed while the data loaded
-  if (el) el.innerHTML = h.join("");
-}
-
-const PROV_ORDER = ["substrate", "local", "e2b", "daytona", "modal", "anthropic", "openai"];
-function provRank(p) { const i = PROV_ORDER.findIndex(o => p === o || p.startsWith(o + "-")); return i < 0 ? 99 : i; }
-function provOrder(a, b) { return provRank(a) - provRank(b) || a.localeCompare(b); }
-const SBX_METRICS = ["Workspace Creation", "Suspend", "Resume", "Dependency Installation", "Environment Setup", "Code Execution", "Cleanup", "Total Time"];
-function drawSandboxBars(sandbox, D) {
-  // One bar per (case, provider), grouped by metric; error bars = stddev.
-  const traces = [];
-  const multi = sandbox.length > 1;
-  const all = sandbox.flatMap(s => (D.get(key(s)).sandbox || []).map(r => ({ ...r, s })));
-  const tests = [...new Set(all.map(r => r.test))].sort();
-  const test = tests[0];
-  const metrics = SBX_METRICS.filter(m => all.some(r => r.test === test && r.metric === m && m !== "Total Time"));
-  const providers = [...new Set(all.map(r => r.provider))].sort(provOrder);
-  let ci = 0;
-  for (const s of sandbox) for (const p of providers) {
-    const rows = all.filter(r => r.s === s && r.provider === p && r.test === test);
-    if (!rows.length) continue;
-    const y = metrics.map(m => rows.find(r => r.metric === m)?.mean_ms ?? null);
-    const e = metrics.map(m => rows.find(r => r.metric === m)?.stddev_ms ?? null);
-    const name = multi ? `${p} · ${label(s)}` : p;
-    traces.push({ type: "bar", x: metrics, y, name, marker: { color: css(COLORS[ci++ % COLORS.length]) },
-      error_y: { type: "data", array: e, visible: true, thickness: 1, width: 3, color: css("--text-3") },
-      hovertemplate: `%{y:,.1f} ms<extra>${name}</extra>` });
-  }
-  const t = baseLayout("ms", { barmode: "group", hovermode: "closest", xaxis: { gridcolor: "rgba(0,0,0,0)", linecolor: css("--border") }, legend: { orientation: "h", x: 0, y: -0.15, yanchor: "top", font: { size: 11 } } });
-  if ($("logy").checked) t.yaxis = { ...t.yaxis, type: "log", rangemode: undefined, title: { text: "ms (log)", font: { size: 11 } } };
-  plot("c-sbx", traces, t);
-  const sub = $("c-sbx-sub"); if (sub) sub.textContent = `${test}${tests.length > 1 ? ` (first of ${tests.length} tests)` : ""} — mean ms per run, error bar = population stddev; Total Time in the table below`;
-}
-function drawSandbox(sandbox, D) {
-  drawSandboxBars(sandbox, D);
-  const providers = [...new Set(sandbox.flatMap(s => (D.get(key(s)).sandbox || []).map(r => r.provider)))];
-  providers.sort(provOrder);
-  const metrics = SBX_METRICS;
-  const h = [`<table><thead><tr><th>test / metric / case</th>${providers.map(p => `<th>${p}</th>`).join("")}</tr></thead><tbody>`];
-  const tests = [...new Set(sandbox.flatMap(s => (D.get(key(s)).sandbox || []).map(r => r.test)))].sort();
-  for (const t of tests) {
-    h.push(`<tr><td colspan="${providers.length + 1}" style="padding-top:10px"><b>${t}</b></td></tr>`);
-    const ms = [...new Set(sandbox.flatMap(s => (D.get(key(s)).sandbox || []).filter(r => r.test === t).map(r => r.metric)))];
-    ms.sort((a, b) => (metrics.indexOf(a) + 1 || 99) - (metrics.indexOf(b) + 1 || 99));
-    for (const m of ms) for (const s of sandbox) {
-      const rows = (D.get(key(s)).sandbox || []).filter(r => r.test === t && r.metric === m);
-      if (!rows.length) continue;
-      h.push(`<tr><td>${m} <span class="sw" style="background:${color(s)};margin-left:6px"></span>${label(s)}</td>`);
-      for (const p of providers) {
-        const r = rows.find(x => x.provider === p);
-        h.push(`<td>${r ? `${fmt(r.mean_ms, 1)}${m !== "Total Time" && r.stddev_ms != null ? ` <small class="muted">±${fmt(r.stddev_ms, 1)}</small>` : ""}${r.failed_runs ? ` <small class="delta-up">${r.failed_runs}/${r.test_runs} failed</small>` : ""}` : "—"}</td>`);
-      }
-      h.push(`</tr>`);
-    }
-  }
-  h.push(`</tbody></table>`);
-  const el = $("t-sbx");
   if (el) el.innerHTML = h.join("");
 }
 

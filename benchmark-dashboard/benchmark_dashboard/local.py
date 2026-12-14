@@ -1,13 +1,9 @@
 """The same rows as the BigQuery views, read from a local reports directory.
 
 Mirrors automation-infra/terraform/modules/reports (report_view.sql.tftpl and the
-chart / sandbox_benchmark views) over the files as the runs write them:
+chart views) over the files as the runs write them:
 
-    <root>/<run_id>/<test_case>/locust_stats_history.csv, ...        (locust cases)
-    <root>/<run_id>/<test_case>/<provider>/sandbox_benchmark_*.jsonl  (sandbox cases)
-
-A sandbox case's provider is its directory name (substrate-gvisor, e2b, ...), not
-the provider field, so two substrate variants in one case stay apart.
+    <root>/<run_id>/<test_case>/locust_stats_history.csv, ...  (locust cases)
 """
 
 import csv
@@ -28,7 +24,6 @@ INT_COLS = {"request_count", "failure_count", "user_count"}
 # that could not be started, over the whole run.
 CYCLE_ROW = "CycleTime"
 START_ROWS = ("CreateAtespace", "CreateActor", "CreateActorEgressPolicy")
-SANDBOX_TOTAL = ["Workspace Creation", "Suspend", "Resume", "Dependency Installation", "Environment Setup", "Code Execution", "Cleanup"]
 # A run or case directory name: it must not start with a dot, so "." and ".." can
 # never leave the reports directory.
 SAFE_PART = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]*")
@@ -99,8 +94,6 @@ class LocalReports:
             return True
         if self._swebench_report(case):
             return True
-        if self._providers(case):
-            return True
         return False
 
     def runs(self) -> list[dict]:
@@ -151,16 +144,6 @@ class LocalReports:
             rows.append({"kind": "locust", "run_id": run.name, "test_case": case.name, "scenario": scenario,
                          "requests": names, "start": _iso(w[0]) if w else None, "end": _iso(w[1]) if w else None,
                          **self._cycles(case)})
-        provs = self._providers(case)
-        if provs:
-            starts, ends = [], []
-            for p in provs:
-                for r in self._jsonl(p / "sandbox_benchmark_run.jsonl"):
-                    starts.append(r.get("started")); ends.append(r.get("ended"))
-            starts = [s for s in starts if s]; ends = [e for e in ends if e]
-            rows.append({"kind": "sandbox", "run_id": run_id, "test_case": case.name, "scenario": scenario,
-                         "requests": [p.name for p in provs],
-                         "start": min(starts, key=_ts) if starts else None, "end": max(ends, key=_ts) if ends else None})
         swe = self._swebench_report(case)
         if swe:
             stats = swe.get("stats") or []
@@ -178,10 +161,6 @@ class LocalReports:
                 "failed_starts": sum(_num(by[n][3], True) or 0 for n in START_ROWS if n in by)}
 
     @staticmethod
-    def _providers(case: Path) -> list[Path]:
-        return sorted(p for p in case.iterdir() if p.is_dir() and (p / "sandbox_benchmark_runs.jsonl").exists())
-
-    @staticmethod
     def _swebench_report(case: Path) -> dict | None:
         for fname in ("summary.json", "report.json", "swe-summary.json", "r2e-summary.json"):
             p = case / fname
@@ -193,25 +172,6 @@ class LocalReports:
                 except Exception as e:
                     log.warning("%s: failed to read swebench json: %s", p, e)
         return None
-
-    @staticmethod
-    def _jsonl(path: Path) -> list[dict]:
-        """A file's JSON lines. A line that is not one, as the last of a file whose
-        writer was killed, is skipped."""
-        if not path.exists():
-            return []
-        rows = []
-        for n, line in enumerate(path.read_text().splitlines(), 1):
-            if not line.strip():
-                continue
-            try:
-                row = json.loads(line)
-            except ValueError:
-                log.warning("%s:%d: skipping a line that is not JSON", path, n)
-                continue
-            if isinstance(row, dict):
-                rows.append(row)
-        return rows
 
     @staticmethod
     def _window(case: Path):
@@ -334,40 +294,6 @@ class LocalReports:
                 out.append({"run_id": row["run_id"], "test_case": row["test_case"], "start": row["start"],
                             **{k: r[k] for k in ("name", "request_count", "failure_count", "requests_per_sec", "avg_ms", *PCT_COLS)}})
         out.sort(key=lambda x: (_ts(x["start"]), x["name"] or ""))
-        return out
-
-    def sandbox(self, run_id, test_case):
-        """sandbox_benchmark_comparison: per-run means, averaged, population stddev; Total Time summed."""
-        case = self.case_dir(run_id, test_case)
-        out = []
-        for pdir in self._providers(case):
-            provider = pdir.name
-            per_run = defaultdict(list)  # (test, run, metric) -> values
-            tests = defaultdict(lambda: [0, 0])
-            for r in self._jsonl(pdir / "sandbox_benchmark_runs.jsonl"):
-                tests[r["test"]][0] += 1
-                tests[r["test"]][1] += bool(r.get("failed"))
-                for m in r.get("metrics") or []:
-                    if m.get("value_ms") is not None:
-                        per_run[(r["test"], r["run"], m["name"])].append(m["value_ms"])
-            means = {k: sum(v) / len(v) for k, v in per_run.items()}
-            totals = defaultdict(float)
-            has_total = set()
-            for (test, run, metric), v in means.items():
-                if metric in SANDBOX_TOTAL:
-                    totals[(test, run)] += v
-                    has_total.add((test, run))
-            for (test, run) in has_total:
-                means[(test, run, "Total Time")] = totals[(test, run)]
-            by_metric = defaultdict(list)
-            for (test, run, metric), v in means.items():
-                by_metric[(test, metric)].append(v)
-            for (test, metric), vals in by_metric.items():
-                mean = sum(vals) / len(vals)
-                sd = math.sqrt(sum((v - mean) ** 2 for v in vals) / len(vals))
-                out.append({"test": test, "provider": provider, "metric": metric, "mean_ms": mean, "stddev_ms": sd,
-                            "runs": len(vals), "test_runs": tests[test][0], "failed_runs": tests[test][1]})
-        out.sort(key=lambda x: (x["test"], x["metric"], x["provider"]))
         return out
 
     def swebench(self, run_id, test_case):

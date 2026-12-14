@@ -17,8 +17,6 @@ scenario-runner's options override in them."""
 
 from __future__ import annotations
 
-from .. import benchmarks
-from ..benchmarks import sandbox_benchmark
 from .bare_metal import BARE_METAL, with_bare_metal
 from .cases import check_records
 from .file import Scenarios
@@ -30,14 +28,12 @@ def select(
     names: list[str] | None = None,
     suite: str | None = None,
     *,
-    tests: list[str] | None = None,
     bare_metal: bool | None = None,
     placements: list[dict] = (),
 ) -> dict[str, dict]:
     """The cases to run, by name, in the order they run: those names gives,
     a case's variants in its place, or else those suite lists, or else every
-    one. tests is the ai-sandbox-benchmark tests every sandbox-benchmark case
-    runs, and bare_metal, unless None, whether every case runs on bare metal,
+    one. bare_metal, unless None, is whether every case runs on bare metal,
     on placements. Raises ValueError, its message what is wrong with them."""
     cases = scenarios.cases
     groups = grouped(cases)
@@ -53,13 +49,6 @@ def select(
         from_suite = f" (from suite {suite})" if suite else ""
         raise ValueError(f"no case {', '.join(unknown)}{from_suite} in {scenarios.path}; it has {known}")
     selected = {member: cases[member] for name in names for member in groups.get(name, [name])}
-    selected = {name: overridden(name, case, tests) for name, case in selected.items()}
-    if tests:
-        others = [name for name, case in selected.items() if case["type"] != sandbox_benchmark.TYPE]
-        if others:
-            raise ValueError(f"--test is only for sandbox-benchmark cases, not {', '.join(others)}")
-        for name, case in selected.items():
-            benchmarks.check(name, case)
     selected = with_bare_metal(selected, set(cases), scenarios.bare_metal.default, bare_metal, list(placements))
     # As they are recorded under other names on bare metal.
     for name, case in selected.items():
@@ -67,10 +56,3 @@ def select(
             check_records(str(scenarios.path), name, case)
     return selected
 
-
-def overridden(name: str, case: dict, tests: list[str] | None) -> dict:
-    kind = case["type"]
-    if kind == sandbox_benchmark.TYPE and tests:
-        tests = list(dict.fromkeys(t if t.startswith("test_") else f"test_{t}" for t in tests))
-        case = {**case, kind: {**case[kind], "tests": tests}}
-    return case

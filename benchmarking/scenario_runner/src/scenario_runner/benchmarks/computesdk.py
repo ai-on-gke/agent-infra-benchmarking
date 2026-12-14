@@ -39,8 +39,7 @@ from ..log import ON_CLOUD_RUN, log
 from ..process import output, stream
 from ..reports import run_info
 from ..scenarios.install import INSTALL, SANDBOX_CLASS, SUBSTRATE, control_plane, sandbox_class
-from . import jobs, node_probe
-from .sandbox_benchmark import ate_env
+from . import ate_env, jobs, node_probe
 
 MANIFEST = RUNNER_DIR.parent / "computesdk-bench" / "manifests" / "runner-job.yaml"
 COMPUTESDK_DIR = ate_env.DEPENDENCY_REPOS / "computesdk-benchmarks"
@@ -67,7 +66,7 @@ KEYS = {
     "actor-durable-dirs",
     "max-failure-ratio",
 }
-IMAGE_FILES = [images.COMPUTESDK_BENCH_IMAGES, images.SANDBOX_BENCHMARK_IMAGES]
+IMAGE_FILES = [images.COMPUTESDK_BENCH_IMAGES]
 
 BENCHMARKS = ("burst-tti", "burst_tti", "dax")
 PROVIDERS = ("substrate", "e2b", "modal", "daytona")
@@ -274,9 +273,7 @@ def render_api(cli: ate_env.AteEnv, api_image: str) -> str:
 
 def check_protos() -> None:
     """Refuses an env submodule whose API the provider's copies of its protos
-    are not of. The provider is its own client of ate-env-api, so the commit
-    ai-sandbox-benchmark's is pinned to, which ate_env.check_client reads,
-    says nothing of it."""
+    are not of."""
     if ate_env.active_env_dir() != ate_env.ENV_DIR:
         return
     protos = Path("proto") / "ateenv" / "v1alpha"

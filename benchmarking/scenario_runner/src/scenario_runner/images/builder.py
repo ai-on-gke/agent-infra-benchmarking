@@ -25,7 +25,7 @@ import subprocess
 from collections.abc import Sequence
 
 from .. import images
-from ..benchmarks.sandbox_benchmark import ate_env
+from ..benchmarks import ate_env
 from ..control_planes import agent_sandbox, substrate
 from ..log import log
 from ..process import stream
@@ -45,7 +45,7 @@ def missing_requirements(groups: list[str]) -> list[str]:
     missing = [tool for tool in tools if not shutil.which(tool)]
     if "substrate" in groups:
         missing += substrate.missing_submodule()
-    if "env" in groups and not (ate_env.ENV_DIR / "go.mod").is_file():
+    if "env" in groups and not (ate_env.active_env_dir() / "go.mod").is_file():
         missing.append(f"the env submodule in {ate_env.ENV_DIR}")
     if "agent-sandbox" in groups:
         missing += agent_sandbox.missing_submodule()
