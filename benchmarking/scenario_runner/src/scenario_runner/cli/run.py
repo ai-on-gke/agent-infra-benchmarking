@@ -387,10 +387,11 @@ def needed_images(args: argparse.Namespace, cases: dict[str, dict]) -> dict[str,
         needed["substrate"] = substrate.image_refs(args.image_repo)
     if any(control_plane(case) == AGENT_SANDBOX for case in cases.values()):
         needed["agent-sandbox"] = agent_sandbox.image_refs(args.image_repo)
-    # env's images are only read when it is deployed, for the substrate provider.
+    # env's images are only read when it is deployed, for the substrate provider or swebench ate-env-api.
     if not args.no_deploy_workloads and any(
         (case["type"] == sandbox_benchmark.TYPE and sandbox_benchmark.provider_name(case) == "substrate")
         or (case["type"] == computesdk.TYPE and case[computesdk.TYPE].get("provider") == "substrate")
+        or (case["type"] == "swebench" and (case.get("swebench") or {}).get("access", "ate-env-api") == "ate-env-api")
         for case in cases.values()
     ):
         needed["env"] = ate_env.image_refs(args.image_repo)

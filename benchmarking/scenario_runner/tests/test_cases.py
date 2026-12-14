@@ -26,7 +26,7 @@ import yaml
 from unittest import mock
 
 from scenario_runner import benchmarks
-from scenario_runner.benchmarks import locust, sandbox_benchmark
+from scenario_runner.benchmarks import locust, sandbox_benchmark, swebench
 from scenario_runner.infra.cluster_configs import CommonCluster, DummyCluster, MockLlmCluster
 from scenario_runner.scenarios.bare_metal import Settings, with_bare_metal
 from scenario_runner.scenarios.file import SCENARIOS_FILE, load_scenarios
@@ -122,6 +122,10 @@ class ShippedCases(unittest.TestCase):
             self.assertEqual(mine["locust"].pop("install"), {"agent-sandbox": {"sandbox-class": "gvisor"}})
             # Its pods' gVisor is GKE Sandbox's.
             self.assertIs(mine["locust"]["infra"]["cluster"].pop("gke-sandbox"), True)
+            # Its nodes write little, so they keep the default boot disk.
+            self.assertEqual(pair["locust"]["infra"]["cluster"].pop("sandboxed-disk-size-gb"), 500)
+            self.assertEqual(pair["locust"]["infra"]["cluster"].pop("sandboxed-disk-type"), "pd-ssd")
+            self.assertFalse({"sandboxed-disk-size-gb", "sandboxed-disk-type"} & mine["locust"]["infra"]["cluster"].keys())
             # It may run fewer VUs, a worker each.
             for case in (mine, pair):
                 self.assertEqual(case["locust"]["workers"].pop("count"), case["locust"]["master"].pop("users"))
@@ -139,11 +143,14 @@ class ShippedCases(unittest.TestCase):
         cases = SHIPPED.cases
         clusters = {name: benchmarks.cluster_config(name, case) for name, case in cases.items()}
         self.assertEqual(
-            clusters["glutton-substrate-gvisor"], CommonCluster(sandboxed_nodes=30, sandboxed_disk_size_gb=1000)
+            clusters["glutton-substrate-gvisor"],
+            CommonCluster(sandboxed_nodes=30, sandboxed_disk_size_gb=500, sandboxed_disk_type="pd-ssd"),
         )
         self.assertEqual(
             clusters["glutton-substrate-microvm"],
-            CommonCluster(sandboxed_nodes=30, nested_virtualization=True, sandboxed_disk_size_gb=1000),
+            CommonCluster(
+                sandboxed_nodes=30, nested_virtualization=True, sandboxed_disk_size_gb=500, sandboxed_disk_type="pd-ssd"
+            ),
         )
         self.assertEqual(clusters["openclaw-density-baseline"], MockLlmCluster(sandboxed_nodes=10))
         self.assertEqual(
@@ -259,8 +266,76 @@ class CaseChecks(unittest.TestCase):
         self.assertEqual(master[:2], ["-f", "/app/tests/other.py"])
         self.assertIn("--user-class=other", locust.worker_args(options))
 
-    def test_the_master_has_a_locustfile_for_density_and_runworkload(self):
-        self.assertEqual(locust.user_classes(), ["density", "runworkload"])
+    def test_the_master_has_a_locustfile_for_density_runworkload_and_sweperf(self):
+        self.assertEqual(locust.user_classes(), ["density", "runworkload", "sweperf"])
+
+    def test_sweperf_case_args(self):
+        sweperf_case = {
+            "locust": {
+                "user-class": "sweperf",
+                "install": {"substrate": {"sandbox-class": "gvisor"}},
+                "master": {"run-time": "5m", "users": 10},
+                "worker": {
+                    "sweperf-template": "sweperf-astropy-7336",
+                    "sweperf-total-steps": 21,
+                    "sweperf-num-cycles": 4,
+                },
+            }
+        }
+        options = check("sweperf-test", sweperf_case)["locust"]
+        self.assertEqual(options["user-class"], "sweperf")
+        self.assertEqual(options["actor-memory"], "4Gi")
+        master = locust.master_args(options)
+        self.assertEqual(master[:2], ["-f", "/app/tests/sweperf.py"])
+        worker = locust.worker_args(options)
+        self.assertIn("--user-class=sweperf", worker)
+        self.assertIn("--sweperf-template=sweperf-astropy-7336", worker)
+        self.assertIn("--sweperf-total-steps=21", worker)
+        self.assertIn("--sweperf-num-cycles=4", worker)
+
+    def test_swebench_check_case_and_args(self):
+        case = {
+            "type": "swebench",
+            "swebench": {
+                "install": {"substrate": {"sandbox-class": "gvisor"}},
+                "mode": "eval",
+                "images": 5,
+                "width": 5,
+                "trajectory": "swebench-gold",
+            },
+        }
+        checked = swebench.check_case("swe-test", case, deploy_workloads=True)["swebench"]
+        self.assertEqual(checked["mode"], "eval")
+        self.assertEqual(checked["images"], 5)
+        self.assertEqual(checked["width"], 5)
+        args = swebench.build_loader_args(checked, "swe-test")
+        self.assertIn("-mode=eval", args)
+        self.assertIn("-images=5", args)
+        self.assertIn("-width=5", args)
+        self.assertIn("-run-id=swe-test", args)
+
+    def test_swebench_steps_args(self):
+        case = {
+            "type": "swebench",
+            "swebench": {
+                "install": {"substrate": {"sandbox-class": "gvisor"}},
+                "mode": "steps",
+                "strategy": "pipelined",
+                "window-size": 8,
+                "steps": 4,
+                "rollouts": 2,
+                "park": "suspend",
+            },
+        }
+        checked = swebench.check_case("swe-steps-test", case, deploy_workloads=True)["swebench"]
+        self.assertEqual(checked["strategy"], "pipelined")
+        args = swebench.build_loader_args(checked, "swe-steps-test")
+        self.assertIn("-mode=steps", args)
+        self.assertIn("-strategy=pipelined", args)
+        self.assertIn("-window-size=8", args)
+        self.assertIn("-steps=1", args)
+        self.assertIn("-rollouts=2", args)
+        self.assertNotIn("-park=", " ".join(args))
 
     def test_flags(self):
         self.assertEqual(locust.flags({"a": True, "b": 2, "c": "x", "d": False}), ["--a", "--b=2", "--c=x", "--d=false"])

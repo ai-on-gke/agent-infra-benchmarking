@@ -17,9 +17,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # go.mod replaces the substrate module with this submodule.
-          submodules: true
           persist-credentials: false
+      # go.mod replaces the substrate module with this submodule. Only it:
+      # the other submodules include a private repo this token can't read.
+      - name: substrate submodule
+        working-directory: .
+        run: git submodule update --init --depth=1 dependency-repos/substrate
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: benchmarking/locust/go/go.mod
@@ -54,9 +57,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # The run info tests read the ko version substrate pins.
-          submodules: true
           persist-credentials: false
+      # The run info tests read the ko version substrate pins. Only it: the
+      # other submodules include a private repo this token can't read.
+      - name: substrate submodule
+        run: git submodule update --init --depth=1 dependency-repos/substrate
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           # The master image's.

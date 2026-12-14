@@ -184,6 +184,6 @@ def build_env(repo: str, login: bool) -> None:
         # ko login, as ko doesn't push with docker.
         host = repo.split("/", 1)[0]
         ko_login = ["go", "run", KO, "login", host, "--username=oauth2accesstoken", "--password-stdin"]
-        stream(ko_login, cwd=ate_env.ENV_DIR, input=access_token(host))
+        stream(ko_login, cwd=ate_env.active_env_dir(), input=access_token(host))
         LOGGED_IN.add(host)
-    stream(ko_build, env=env, cwd=ate_env.ENV_DIR)
+    stream(ko_build, env=env, cwd=ate_env.active_env_dir())
