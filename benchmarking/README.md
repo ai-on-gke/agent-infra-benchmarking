@@ -501,17 +501,6 @@ gcloud compute regions describe us-central1 --project <project-id> \
 A dev infra keeps the placement it got, and runs only cases on the same kind
 of pool as its first.
 
-### Comparing sandbox providers' costs
-
-The `sandbox-benchmark` case measures substrate's, E2B's, Modal's and
-Daytona's suspend and resume overheads and writes a monthly cost sheet next to
-Anthropic Managed Agents and OpenAI. It needs the providers' API keys; see
-[sandbox-benchmark.md](sandbox-benchmark/sandbox-benchmark.md):
-
-```bash
-./benchmarking/tools/run --dev-infra cost-dev --scenario sandbox-benchmark
-```
-
 ## Reading the results
 
 The committed example is run

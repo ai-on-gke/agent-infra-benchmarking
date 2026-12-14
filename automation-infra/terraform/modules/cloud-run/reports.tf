@@ -44,13 +44,3 @@ moved {
   from = google_bigquery_table.reports
   to   = module.reports[0].google_bigquery_table.reports
 }
-
-moved {
-  from = google_bigquery_table.sandbox_benchmark_files
-  to   = module.reports[0].google_bigquery_table.sandbox_benchmark_files
-}
-
-moved {
-  from = google_bigquery_table.sandbox_benchmark
-  to   = module.reports[0].google_bigquery_table.sandbox_benchmark
-}

@@ -26,7 +26,7 @@ import yaml
 from unittest import mock
 
 from scenario_runner import benchmarks
-from scenario_runner.benchmarks import locust, sandbox_benchmark, swebench
+from scenario_runner.benchmarks import locust, swebench
 from scenario_runner.infra.cluster_configs import CommonCluster, DummyCluster, MockLlmCluster
 from scenario_runner.scenarios.bare_metal import Settings, with_bare_metal
 from scenario_runner.scenarios.file import SCENARIOS_FILE, load_scenarios
@@ -153,10 +153,6 @@ class ShippedCases(unittest.TestCase):
             ),
         )
         self.assertEqual(clusters["openclaw-density-baseline"], MockLlmCluster(sandboxed_nodes=10))
-        self.assertEqual(
-            clusters["sandbox-benchmark-substrate"],
-            CommonCluster(sandboxed_nodes=1, sandboxed_machine_type="n2-standard-16"),
-        )
         self.assertEqual(clusters["dummy"], DummyCluster(sandboxed_nodes=10))
 
 
@@ -489,23 +485,6 @@ class Recordings(unittest.TestCase):
 
 
 class Variants(unittest.TestCase):
-    def test_shipped_sandbox_benchmark_is_a_case_per_provider(self):
-        cases = SHIPPED.cases
-        members = grouped(cases)["sandbox-benchmark"]
-        self.assertEqual(members[0], "sandbox-benchmark-substrate")
-        self.assertNotIn("sandbox-benchmark", cases)
-        for name in members:
-            options = cases[name]["sandbox-benchmark"]
-            self.assertEqual(name, f"sandbox-benchmark-{options['provider']['name']}")
-            self.assertEqual(options["tests"], ["test_suspend_resume"])
-            self.assertEqual(cases[name][VARIANT], {"of": "sandbox-benchmark", "name": options["provider"]["name"]})
-        self.assertEqual(cases["sandbox-benchmark-substrate"]["sandbox-benchmark"]["provider"]["env-worker-count"], 10)
-        for name in ("e2b", "modal", "daytona"):
-            provider = cases[f"sandbox-benchmark-{name}"]["sandbox-benchmark"]["provider"]
-            self.assertEqual(provider, {"name": name, "cpu": "2", "memory": "2Gi"})
-        openai = cases["sandbox-benchmark-openai"]["sandbox-benchmark"]["provider"]
-        self.assertEqual(openai, {"name": "openai", "container-size": "medium"})
-
     def test_a_variant_s_keys_are_merged_on_top_of_the_case(self):
         variants = {"micro": {"locust": {**on("microvm"), "master": {"users": 3}}}, "plain": {}}
         cases = load({"c": {**GLUTTON, "variants": variants}, "d": GLUTTON})
@@ -627,84 +606,6 @@ class Parameters(unittest.TestCase):
         # A case without parameters has no placeholder.
         with self.assertRaisesRegex(ValueError, r"case c has \{users\}, which none of its parameters set"):
             load({"c": glutton({"master": {"run-time": "1m", "users": "{users}"}})})
-
-
-class SandboxBenchmarkCases(unittest.TestCase):
-    OPTIONS = {"tests": ["test_x"], "runs": 1}
-
-    def check(self, provider: object = None, install: dict | None = on("gvisor")["install"], **case) -> dict:
-        options = {**self.OPTIONS, **({"provider": provider} if provider is not None else {})}
-        if install is not None:
-            options["install"] = install
-        with mock.patch.object(sandbox_benchmark, "test_names", return_value=None):
-            case = {"type": "sandbox-benchmark", "sandbox-benchmark": options, **case}
-            return sandbox_benchmark.check_case("c", case, True)
-
-    def test_substrate_by_default_with_its_options_filled_in(self):
-        def provider(given=None) -> dict:
-            return self.check(given)["sandbox-benchmark"]["provider"]
-
-        self.assertEqual(provider(), {"name": "substrate", **sandbox_benchmark.PROVIDER_OPTIONS["substrate"]})
-        self.assertEqual(provider({"name": "substrate", "actor-cpu": "4"})["actor-cpu"], "4")
-        self.assertEqual(provider({"name": "local"}), {"name": "local"})
-        self.assertEqual(provider({"name": "modal"}), {"name": "modal", "cpu": None, "memory": None})
-        self.assertEqual(provider({"name": "modal", "cpu": "1500m", "memory": "1.5Gi"})["cpu"], "1500m")
-        self.assertEqual(provider({"name": "daytona", "cpu": "2", "memory": "2Gi"})["memory"], "2Gi")
-        self.assertEqual(provider({"name": "openai"}), {"name": "openai", "container-size": None})
-        self.assertEqual(provider({"name": "openai", "container-size": "large"})["container-size"], "large")
-
-    def test_bad_providers_are_refused(self):
-        for provider in (
-            "e2b",
-            {},
-            {"name": "aws"},
-            {"name": "e2b", "actor-cpu": "2"},
-            {"name": "substrate", "x": 1},
-            {"name": "substrate", "env-worker-count": 0},
-            {"name": "substrate", "actor-cpu": 2},
-            {"name": "local", "cpu": "2"},
-            {"name": "e2b", "cpu": "1500m"},
-            {"name": "modal", "cpu": 2},
-            {"name": "modal", "memory": "1G"},
-            {"name": "daytona", "cpu": "1500m"},
-            {"name": "daytona", "memory": "1536Mi"},
-            {"name": "openai", "container-size": "huge"},
-            {"name": "openai", "cpu": "2"},
-        ):
-            with self.subTest(provider=provider), self.assertRaises(ValueError):
-                self.check(provider)
-
-    def test_substrate_needs_its_control_plane(self):
-        with self.assertRaisesRegex(ValueError, "needs `sandbox-benchmark.install.substrate.sandbox-class`"):
-            self.check(install=None)
-        self.check({"name": "e2b"}, install=None)
-
-    def test_unknown_keys_are_refused(self):
-        with self.assertRaisesRegex(ValueError, "unknown comparator"):
-            self.check(**{"sandbox-benchmark": {**self.OPTIONS, "comparator": {}}})
-
-
-class SandboxBenchmarkReports(unittest.TestCase):
-    CASE = {"type": "sandbox-benchmark", "sandbox-benchmark": {"provider": {"name": "e2b"}}}
-
-    def test_a_variant_reports_beside_the_others_of_its_group(self):
-        variant = {**self.CASE, VARIANT: {"of": "sb-metal", "name": "fast"}}
-        self.assertEqual(sandbox_benchmark.report_folder("sb-fast-metal-2", "sb-fast-metal", variant), "sb-metal-2/fast")
-        self.assertEqual(sandbox_benchmark.report_folder("sb-2", "sb", self.CASE), "sb-2/e2b")
-
-    def test_summarize_combines_each_record_s_variants_in_order(self):
-        a = {**self.CASE, VARIANT: {"of": "sb", "name": "a"}, "sandbox-benchmark": {"cost-sheet": True}}
-        b = {**self.CASE, VARIANT: {"of": "sb", "name": "b"}}
-        runs = [("sb-a-1", "sb-a", a), ("sb-a-2", "sb-a", a), ("sb-b-1", "sb-b", b), ("sb-b-2", "sb-b", b)]
-        with mock.patch.object(sandbox_benchmark, "combine_reports") as combine:
-            sandbox_benchmark.summarize(runs, "run-1", "bucket", "reports")
-        self.assertEqual(
-            combine.call_args_list,
-            [
-                mock.call("bucket", "reports", "run-1", "sb-1", ["a", "b"], True),
-                mock.call("bucket", "reports", "run-1", "sb-2", ["a", "b"], True),
-            ],
-        )
 
 
 def load_suites_of(suites) -> dict:

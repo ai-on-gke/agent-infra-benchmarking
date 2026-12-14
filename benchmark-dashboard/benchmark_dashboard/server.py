@@ -81,7 +81,7 @@ def bq_datasets() -> list[dict]:
         for ds in client().list_datasets():
             tables = {t.table_id for t in client().list_tables(ds.dataset_id)}
             if REQUIRED_VIEWS <= tables:
-                out.append({"id": ds.dataset_id, "sandbox": "sandbox_benchmark_comparison" in tables,
+                out.append({"id": ds.dataset_id,
                             "reports": reports_uri(ds.dataset_id) if "locust_stats_files" in tables else None,
                             "swebench": "swebench_summary" in tables})
         return out
@@ -111,7 +111,7 @@ def datasets() -> list[dict]:
         except Exception as e:  # noqa: BLE001 - shown in the UI
             state["bq_error"] = f"{type(e).__name__}: {e}"
     if state["local"] is not None:
-        out = out + [{"id": LOCAL, "sandbox": True, "swebench": True, "local": str(state["local"].root)}]
+        out = out + [{"id": LOCAL, "swebench": True, "local": str(state["local"].root)}]
     return out
 
 
@@ -138,7 +138,7 @@ def api_config():
 
 @app.get("/api/runs")
 def api_runs(dataset: str):
-    """Every case of every run: locust ones from locust_stats, and the sandbox-benchmark ones.
+    """Every case of every run: locust ones from locust_stats, and the swebench ones.
     A locust case has its cycles and failed ones, counted as the runner does."""
     if dataset == LOCAL and state["local"]:
         return group_runs(local_call(state["local"].runs))
@@ -158,14 +158,6 @@ def api_runs(dataset: str):
       FROM s LEFT JOIN {table(dataset, "locust_steady_window")} AS w USING (run_id, test_case)
     """
     rows = query(sql)
-    if any(d["id"] == dataset and d["sandbox"] for d in datasets()):
-        rows = rows + query(f"""
-          SELECT 'sandbox' AS kind, run_id, test_case, ANY_VALUE(scenario) AS scenario,
-            ARRAY_AGG(DISTINCT provider IGNORE NULLS ORDER BY provider) AS requests,
-            MIN(started) AS start, MAX(ended) AS `end`
-          FROM {table(dataset, "sandbox_benchmark_run")}
-          GROUP BY run_id, test_case
-        """)
     if any(d["id"] == dataset and d.get("swebench") for d in datasets()):
         rows = rows + query(f"""
           SELECT 'swebench' AS kind, run_id, test_case, scenario,
@@ -261,18 +253,6 @@ def api_summary(dataset: str, run_id: str, test_case: str, steady: bool = True):
       FROM {table(dataset, view)}
       WHERE run_id = @run_id AND test_case = @test_case
       ORDER BY name = 'Aggregated', name
-    """, run_id=run_id, test_case=test_case)
-
-
-@app.get("/api/sandbox")
-def api_sandbox(dataset: str, run_id: str, test_case: str):
-    if dataset == LOCAL and state["local"]:
-        return local_call(state["local"].sandbox, run_id, test_case)
-    return query(f"""
-      SELECT test, provider, metric, mean_ms, stddev_ms, runs, test_runs, failed_runs
-      FROM {table(dataset, "sandbox_benchmark_comparison")}
-      WHERE run_id = @run_id AND test_case = @test_case
-      ORDER BY test, metric, provider
     """, run_id=run_id, test_case=test_case)
 
 

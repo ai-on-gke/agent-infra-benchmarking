@@ -36,7 +36,7 @@ from ...process import output, stream
 from ...reports import run_info
 from ...scenarios.install import AGENT_SANDBOX, INSTALL, SUBSTRATE, control_plane, sandbox_class
 from .. import jobs
-from ..sandbox_benchmark import ate_env
+from .. import ate_env
 
 TYPE = "swebench"
 JOB = "swebench-loader"

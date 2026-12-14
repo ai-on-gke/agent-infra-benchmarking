@@ -40,7 +40,7 @@ from ..process import output, stream
 from ..reports import run_info
 from ..scenarios.install import INSTALL, SANDBOX_CLASS, SUBSTRATE, control_plane, sandbox_class
 from . import jobs
-from .sandbox_benchmark import ate_env
+from . import ate_env
 
 MANIFEST = RUNNER_DIR.parent / "computesdk-bench" / "manifests" / "runner-job.yaml"
 COMPUTESDK_DIR = ate_env.DEPENDENCY_REPOS / "computesdk-benchmarks"
@@ -66,7 +66,7 @@ KEYS = {
     "actor-cpu",
     "max-failure-ratio",
 }
-IMAGE_FILES = [images.COMPUTESDK_BENCH_IMAGES, images.SANDBOX_BENCHMARK_IMAGES]
+IMAGE_FILES = [images.COMPUTESDK_BENCH_IMAGES]
 
 BENCHMARKS = ("burst-tti", "burst_tti", "dax")
 PROVIDERS = ("substrate", "e2b", "modal", "daytona")
@@ -274,7 +274,6 @@ def deploy_computesdk_workload(
     actor_cpu: str,
 ) -> None:
     """Deploys the ActorTemplate and worker pool for ComputeSDK workloads."""
-    ate_env.check_client()
     guest_image = ate_env.pinned_image(image_repo, "ate-env-guest")
     rootfs_image = images.pin(images.image_ref(images.COMPUTESDK_BENCH_IMAGES, image_repo, ROOTFS_IMAGE))
 
