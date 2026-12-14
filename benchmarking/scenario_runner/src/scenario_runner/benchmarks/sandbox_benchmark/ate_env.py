@@ -44,7 +44,8 @@ SANDBOXENV_RL_DIR = DEPENDENCY_REPOS / "sandboxenv-rl"
 
 
 def active_env_dir() -> Path:
-    if SANDBOXENV_RL_DIR.is_dir():
+    # An uninitialised submodule leaves its directory empty.
+    if (SANDBOXENV_RL_DIR / "go.mod").is_file():
         return SANDBOXENV_RL_DIR
     return ENV_DIR
 
@@ -132,13 +133,14 @@ def ate_env() -> Iterator[AteEnv]:
         yield lambda *args: [binary, *args]
 
 
-def grant_api(ate: workloads.KubectlAte, atespace: str = ENV_ATESPACE) -> None:
+def grant_api(ate: workloads.KubectlAte, atespace: str = ENV_ATESPACE, also: tuple[str, ...] = ()) -> None:
     """Creates atespace and makes ate-env-api an editor of it, as env's README
     has a Substrate administrator do before deploying it: ate-env-api fails to
-    start without access to it. An access policy the atespace already has is
-    kept, and refused if it lacks ate-env-api."""
+    start without access to it. The principals in also are made editors with
+    it. An access policy the atespace already has is kept, and refused if it
+    lacks ate-env-api; one that lacks any of also is only warned about."""
     workloads.ensure_atespace(ate, atespace)
-    policy = yaml.safe_dump({"bindings": [{"role": "editor", "members": [API_PRINCIPAL]}]})
+    policy = yaml.safe_dump({"bindings": [{"role": "editor", "members": [API_PRINCIPAL, *also]}]})
     created = subprocess.run(
         ate("create", "access-policy", "-a", atespace, "-f", "-"), input=policy, text=True, capture_output=True
     )
@@ -149,6 +151,9 @@ def grant_api(ate: workloads.KubectlAte, atespace: str = ENV_ATESPACE) -> None:
         raise EnvError(f"cannot create atespace {atespace}'s access policy: {created.stderr.strip()}")
     if API_PRINCIPAL not in existing.stdout:
         raise EnvError(f"atespace {atespace}'s access policy does not bind {API_PRINCIPAL}; add it as an editor")
+    for member in also:
+        if member not in existing.stdout:
+            log(f"env: atespace {atespace}'s access policy does not bind {member}; add it as an editor", "WARNING")
 
 
 def render_stack(

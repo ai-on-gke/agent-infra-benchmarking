@@ -64,6 +64,7 @@ KEYS = {
     "concurrency",
     "actor-memory",
     "actor-cpu",
+    "actor-durable-dirs",
     "max-failure-ratio",
 }
 IMAGE_FILES = [images.COMPUTESDK_BENCH_IMAGES, images.SANDBOX_BENCHMARK_IMAGES]
@@ -81,6 +82,13 @@ COMPUTESDK_ATESPACE = "ate-env"
 COMPUTESDK_TEMPLATE = "computesdk-template"
 COMPUTESDK_POOL = "computesdk-workerpool"
 POOL_LABELS = {"workload": "computesdk-bench"}
+
+# Substrate's API, which the runner's provider creates each sandbox's egress
+# policy through, and the name its serving certificate and tokens are for.
+SUBSTRATE_API = "api.ate-system.svc"
+SUBSTRATE_API_ADDR = f"{SUBSTRATE_API}:443"
+API_TOKEN_DIR = "/var/run/secrets/ateapi"
+API_CA_DIR = "/var/run/secrets/servicedns-ca"
 
 
 class ComputeSDKError(RuntimeError):
@@ -132,6 +140,10 @@ def check_case(name: str, case: dict, deploy_workloads: bool = True) -> dict:
     if provider == "substrate" and control_plane(case) != SUBSTRATE:
         raise ValueError(f"case {name}'s substrate provider needs `{TYPE}.{INSTALL}.{SUBSTRATE}.{SANDBOX_CLASS}`")
 
+    durable_dirs = options.get("actor-durable-dirs", [])
+    if not isinstance(durable_dirs, list) or not all(isinstance(d, str) and d.startswith("/") for d in durable_dirs):
+        raise ValueError(f"case {name}'s `{TYPE}.actor-durable-dirs` must be a list of absolute paths")
+
     cluster_config(name, case)
     return {
         **case,
@@ -142,6 +154,7 @@ def check_case(name: str, case: dict, deploy_workloads: bool = True) -> dict:
             "concurrency": concurrency,
             "actor-memory": options.get("actor-memory", "16Gi" if bench == "dax" else "2Gi"),
             "actor-cpu": options.get("actor-cpu", "4" if bench == "dax" else "2"),
+            "actor-durable-dirs": durable_dirs,
             "max-failure-ratio": options.get("max-failure-ratio", DEFAULT_MAX_FAILURE_RATIO),
             **options,
         },
@@ -259,6 +272,72 @@ def render_api(cli: ate_env.AteEnv, api_image: str) -> str:
     return yaml.safe_dump_all(docs, sort_keys=False)
 
 
+def check_protos() -> None:
+    """Refuses an env submodule whose API the provider's copies of its protos
+    are not of. The provider is its own client of ate-env-api, so the commit
+    ai-sandbox-benchmark's is pinned to, which ate_env.check_client reads,
+    says nothing of it."""
+    if ate_env.active_env_dir() != ate_env.ENV_DIR:
+        return
+    protos = Path("proto") / "ateenv" / "v1alpha"
+    for name in ("env.proto", "guest.proto"):
+        if (ate_env.ENV_DIR / protos / name).read_bytes() != (
+            COMPUTESDK_DIR / "benchmarks" / "sandbox" / protos / name
+        ).read_bytes():
+            raise ComputeSDKError(f"the provider's {name} is not the env submodule's: copy it from {ate_env.ENV_DIR / protos}")
+
+
+def runner_principal(cluster: Cluster) -> str:
+    """Who Substrate's API takes the runner's token for."""
+    return f"user:system:serviceaccount:{NAMESPACE}:{cluster.runner_ksa}"
+
+
+def with_api_access(manifest: str) -> str:
+    """The runner's manifest with what its provider needs to call Substrate's
+    API itself: a token for it and the CA of its serving certificate, mounted
+    where the provider looks, as env's manifest gives ate-env-api."""
+    docs = [doc for doc in yaml.safe_load_all(manifest) if doc]
+    for doc in docs:
+        if doc["kind"] != "Job":
+            continue
+        pod = doc["spec"]["template"]["spec"]
+        container = pod["containers"][0]
+        container["env"].append({"name": "SUBSTRATE_API_ADDR", "value": SUBSTRATE_API_ADDR})
+        container.setdefault("volumeMounts", []).extend(
+            [
+                {"name": "ateapi-token", "mountPath": API_TOKEN_DIR, "readOnly": True},
+                {"name": "servicedns-ca", "mountPath": API_CA_DIR, "readOnly": True},
+            ]
+        )
+        pod.setdefault("volumes", []).extend(
+            [
+                {
+                    "name": "ateapi-token",
+                    "projected": {
+                        "sources": [
+                            {"serviceAccountToken": {"audience": SUBSTRATE_API, "expirationSeconds": 7200, "path": "token"}}
+                        ]
+                    },
+                },
+                {
+                    "name": "servicedns-ca",
+                    "projected": {
+                        "sources": [
+                            {
+                                "clusterTrustBundle": {
+                                    "signerName": "servicedns.podcert.ate.dev/identity",
+                                    "labelSelector": {"matchLabels": {"podcert.ate.dev/canarying": "live"}},
+                                    "path": "trust-bundle.pem",
+                                }
+                            }
+                        ]
+                    },
+                },
+            ]
+        )
+    return yaml.safe_dump_all(docs, sort_keys=False)
+
+
 def render_template(
     cli: ate_env.AteEnv,
     cluster: Cluster,
@@ -266,6 +345,7 @@ def render_template(
     rootfs_image: str,
     actor_memory: str,
     actor_cpu: str,
+    durable_dirs: list[str] = (),
 ) -> str:
     manifest = output(
         cli(
@@ -290,7 +370,35 @@ def render_template(
             "memoryBytes": str(workloads.memory_bytes(actor_memory)),
         }
     }
+    # A durable dir is the sandbox's memory on gvisor, rather than its root filesystem's overlay.
+    for i, path in enumerate(durable_dirs):
+        template_dict.setdefault("volumes", []).append({"name": f"durable-{i}", "durableDir": {}})
+        template_dict["containers"][0].setdefault("volumeMounts", []).append(
+            {"name": f"durable-{i}", "mountPath": path}
+        )
     return yaml.safe_dump(template_dict, sort_keys=False)
+
+
+def within(wanted: object, have: object) -> bool:
+    """Whether have holds everything wanted does; it may hold more, as what substrate fills in."""
+    if isinstance(wanted, dict):
+        return isinstance(have, dict) and all(within(value, have.get(key)) for key, value in wanted.items())
+    if isinstance(wanted, list):
+        return isinstance(have, list) and len(wanted) == len(have) and all(map(within, wanted, have))
+    return wanted == have
+
+
+def template_deployed(ate: workloads.KubectlAte, wanted: dict) -> bool:
+    """Whether the template substrate holds is the rendered one, with its golden snapshot taken."""
+    get = ate("get", "actor-template", COMPUTESDK_TEMPLATE, "-a", COMPUTESDK_ATESPACE, "-o", "json")
+    proc = subprocess.run(get, capture_output=True, text=True)
+    try:
+        have = json.loads(proc.stdout) if proc.returncode == 0 else None
+    except ValueError:
+        return False
+    if not have or not have.get("status", {}).get("goldenSnapshotStatus", {}).get("goldenTag"):
+        return False
+    return all(within(wanted.get(key), have.get(key)) for key in ("containers", "volumes", "resources", "workerSelector"))
 
 
 def deploy_computesdk_workload(
@@ -299,9 +407,10 @@ def deploy_computesdk_workload(
     sandbox_class: str,
     actor_memory: str,
     actor_cpu: str,
+    durable_dirs: list[str] = (),
 ) -> None:
     """Deploys the ActorTemplate and worker pool for ComputeSDK workloads."""
-    ate_env.check_client()
+    check_protos()
     api_image = ate_env.pinned_image(image_repo, "ate-env-api")
     guest_image = ate_env.pinned_image(image_repo, "ate-env-guest")
     rootfs_image = images.pin(images.image_ref(images.COMPUTESDK_BENCH_IMAGES, image_repo, ROOTFS_IMAGE))
@@ -310,12 +419,12 @@ def deploy_computesdk_workload(
 
     with ate_env.ate_env() as cli:
         api = render_api(cli, api_image)
-        template_yaml = render_template(cli, cluster, guest_image, rootfs_image, actor_memory, actor_cpu)
+        template_yaml = render_template(cli, cluster, guest_image, rootfs_image, actor_memory, actor_cpu, durable_dirs)
 
     stream(cluster.kubectl("apply", "-f", "-"), input=stack)
 
     with workloads.kubectl_ate(cluster) as ate:
-        ate_env.grant_api(ate, COMPUTESDK_ATESPACE)
+        ate_env.grant_api(ate, COMPUTESDK_ATESPACE, also=(runner_principal(cluster),))
         stream(cluster.kubectl("apply", "-f", "-"), input=api)
         stream(
             cluster.kubectl(
@@ -324,6 +433,10 @@ def deploy_computesdk_workload(
             )
         )
         worker_pool.wait_ready(cluster, name=COMPUTESDK_POOL, namespace=COMPUTESDK_ATESPACE)
+        if template_deployed(ate, yaml.safe_load(template_yaml)):
+            # Its golden snapshot stays on the nodes that restored from it, as a warm-up left it.
+            log(f"computesdk: keeping {COMPUTESDK_ATESPACE}/{COMPUTESDK_TEMPLATE}, which is deployed as rendered")
+            return
         workloads.delete_template(ate, COMPUTESDK_TEMPLATE, COMPUTESDK_ATESPACE)
         stream(ate("create", "actor-template", "-f", "-"), input=template_yaml)
         workloads.wait_golden_snapshot(ate, cluster, COMPUTESDK_TEMPLATE, 300, COMPUTESDK_ATESPACE, (COMPUTESDK_ATESPACE, COMPUTESDK_POOL))
@@ -368,7 +481,8 @@ def run(
 
     if on_substrate and deploy_workloads:
         deploy_computesdk_workload(
-            cluster, image_repo, sandbox_class(case), options["actor-memory"], options["actor-cpu"]
+            cluster, image_repo, sandbox_class(case), options["actor-memory"], options["actor-cpu"],
+            options["actor-durable-dirs"],
         )
 
     if on_substrate:
@@ -402,6 +516,9 @@ def run(
     }
 
     cluster.apply_namespace(NAMESPACE)
+    if on_substrate:
+        # Lets the runner through Substrate's default-deny ingress to its API.
+        stream(cluster.kubectl("label", "namespace", NAMESPACE, "ate.dev/api-access=true", "--overwrite"))
     keys = PROVIDER_KEYS.get(provider, ())
     if keys:
         secret = {
@@ -422,6 +539,9 @@ def run(
         f"  reports: gs://{bucket}/{report_prefix}/{run_id}/{folder}/"
     )
     job_manifest = Template(MANIFEST.read_text()).substitute(values)
+    if on_substrate:
+        job_manifest = with_api_access(job_manifest)
+    started = f"{datetime.now(timezone.utc):%Y-%m-%dT%H:%M:%SZ}"
     stream(cluster.kubectl("apply", "-f", "-"), input=job_manifest)
 
     still_running = False
@@ -445,5 +565,11 @@ def run(
         if on_substrate and not still_running:
             reports.record_cleanup(cluster, COMPUTESDK_ATESPACE, bucket, report_prefix, run_id, folder)
         reports.upload_logs(cluster, NAMESPACE, (JOB,), bucket, report_prefix, run_id, folder)
+        if on_substrate:
+            # Says which environments it had to wait for, and for how long.
+            reports.upload_pod_logs(
+                cluster, ate_env.NAMESPACE, f"app={ate_env.API}", ate_env.API, bucket, report_prefix, run_id, folder,
+                since=started,
+            )  # fmt: skip
         if not ON_CLOUD_RUN:
             reports.download_reports(bucket, report_prefix, run_id, folder)
