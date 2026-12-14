@@ -39,6 +39,7 @@ IMAGE_FILES = [LOCUST_IMAGES, WORKLOADS_IMAGES, COMPUTESDK_BENCH_IMAGES]
 # changes the tag covers when they are checked out.
 OTHER_SOURCES = [
     ROOT / "dependency-repos" / "env",
+    ROOT / "dependency-repos" / "sandboxenv-rl",
     ROOT / "dependency-repos" / "computesdk-benchmarks",
 ]
 # The nodes', whatever the build host's.
