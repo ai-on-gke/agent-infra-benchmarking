@@ -26,7 +26,6 @@ import shutil
 import subprocess
 import tempfile
 from contextlib import contextmanager
-from pathlib import Path
 from typing import Callable, Iterator
 
 import yaml
@@ -43,8 +42,7 @@ SANDBOXENV_RL_DIR = DEPENDENCY_REPOS / "sandboxenv-rl"
 
 
 def active_env_dir() -> Path:
-    """sandboxenv-rl when it is checked out, else env."""
-    if (SANDBOXENV_RL_DIR / "go.mod").is_file():
+    if SANDBOXENV_RL_DIR.is_dir():
         return SANDBOXENV_RL_DIR
     return ENV_DIR
 
@@ -61,7 +59,7 @@ AteEnv = Callable[..., list[str]]
 
 def missing_requirements() -> list[str]:
     missing = [tool for tool in ("go", "git", "kubectl") if not shutil.which(tool)]
-    if not (active_env_dir() / "go.mod").is_file():
+    if not (ENV_DIR / "go.mod").is_file():
         missing.append(f"the env submodule in {ENV_DIR}")
     # kubectl-ate is substrate's, built in its submodule.
     return list(dict.fromkeys(missing + workloads.missing_requirements()))
