@@ -123,7 +123,10 @@ class Refs(unittest.TestCase):
         repo = "us-docker.pkg.dev/p/r"
         files = [images.LOCUST_IMAGES, images.WORKLOADS_IMAGES]
         names = [image.name for image in images.read_images(*files)]
-        with mock.patch.object(images, "tag", return_value="t"):
+        with (
+            mock.patch.object(images, "tag", return_value="t"),
+            mock.patch.object(images, "missing_submodules", return_value=[]),
+        ):
             refs = images.refs(repo, files)
         self.assertEqual(refs, [f"{repo}/benchmark/{name}:t" for name in names])
         pushed = {ref: "sha256:abc" for ref in refs}
@@ -132,6 +135,22 @@ class Refs(unittest.TestCase):
         del pushed[refs[0]]
         with described(pushed):
             self.assertEqual(images.missing(refs), [refs[0]])
+
+    def test_an_image_from_a_submodule_not_checked_out_is_left_out(self):
+        root = Path(tempfile.mkdtemp())
+        (root / "dependency-repos" / "public").mkdir(parents=True)
+        (root / "dependency-repos" / "public" / ".git").write_text("gitdir: ../../.git/modules/public\n")
+        (root / "dependency-repos" / "private").mkdir()
+        public = images.Image("public", "a/Dockerfile", "a", build_contexts={"src": "dependency-repos/public/cmd"})
+        private = images.Image("private", "b/Dockerfile", "dependency-repos/private")
+        with (
+            mock.patch.object(images, "ROOT", root),
+            mock.patch.object(images, "read_images", return_value=[public, private]),
+            mock.patch.object(images, "tag", return_value="t"),
+        ):
+            self.assertEqual(images.missing_submodules(public), [])
+            self.assertEqual(images.missing_submodules(private), ["dependency-repos/private"])
+            self.assertEqual(images.refs("repo", []), ["repo/benchmark/public:t"])
 
     def test_repository_name(self):
         self.assertEqual(

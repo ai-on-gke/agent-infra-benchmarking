@@ -105,7 +105,9 @@ class SwebenchTimeout(SwebenchError):
 
 
 def missing_requirements() -> list[str]:
-    return images.missing_requirements() + ate_env.missing_requirements()
+    loader = next(image for image in images.read_images(*IMAGE_FILES) if image.name == LOADER_IMAGE_NAME)
+    submodules = [f"the {submodule} submodule" for submodule in images.missing_submodules(loader)]
+    return images.missing_requirements() + ate_env.missing_requirements() + submodules
 
 
 def check_case(name: str, case: dict, deploy_workloads: bool) -> dict:

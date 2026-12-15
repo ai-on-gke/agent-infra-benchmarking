@@ -183,9 +183,20 @@ def digest(image: str) -> str | None:
     return None
 
 
+def missing_submodules(image: Image) -> list[str]:
+    """The submodules image builds from that are not checked out, as a
+    private one isn't where the token can't read it."""
+    sources = [Path(image.context), *map(Path, image.build_contexts.values())]
+    submodules = {Path(*source.parts[:2]) for source in sources if source.parts[0] == "dependency-repos"}
+    return sorted(str(submodule) for submodule in submodules if not (ROOT / submodule / ".git").exists())
+
+
 def refs(repo: str, files: list[Path]) -> list[str]:
-    """The images of files in repo's benchmark folder, tagged tag()."""
-    return [ref(group_repo(repo, "benchmark"), image.name) for image in read_images(*files)]
+    """The images of files in repo's benchmark folder, tagged tag(), but for
+    those this tree can't build, as missing_submodules says."""
+    return [
+        ref(group_repo(repo, "benchmark"), image.name) for image in read_images(*files) if not missing_submodules(image)
+    ]
 
 
 def missing(image_refs: list[str]) -> list[str]:
