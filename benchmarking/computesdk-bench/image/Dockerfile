@@ -1,11 +1,8 @@
 # Stage 1: Build kubectl-ate from substrate submodule
 FROM golang:1.27.3-bookworm AS substrate-builder
-RUN apt-get update && apt-get install -y --no-install-recommends patch && rm -rf /var/lib/apt/lists/*
 WORKDIR /substrate
 COPY --from=substrate . /substrate
-COPY podidentity.patch /tmp/podidentity.patch
-RUN patch -p1 < /tmp/podidentity.patch \
- && CGO_ENABLED=0 go build -o /usr/local/bin/kubectl-ate ./cmd/kubectl-ate
+RUN CGO_ENABLED=0 go build -o /usr/local/bin/kubectl-ate ./cmd/kubectl-ate
 
 # Stage 2: ComputeSDK runner image
 FROM node:22-bookworm
