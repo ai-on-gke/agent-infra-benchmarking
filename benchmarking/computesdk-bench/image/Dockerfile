@@ -16,6 +16,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     curl \
     git \
+    patch \
     procps \
     python3 \
     python3-pip \
@@ -35,6 +36,8 @@ COPY --from=substrate-builder /usr/local/bin/kubectl-ate /usr/local/bin/kubectl-
 # Setup ComputeSDK application
 WORKDIR /app
 COPY --from=computesdk-benchmarks . /app/
+COPY substrate-scale.patch /tmp/substrate-scale.patch
+RUN patch -p1 < /tmp/substrate-scale.patch && rm /tmp/substrate-scale.patch
 
 # Enable corepack and install dependencies
 RUN corepack enable && corepack prepare pnpm@10.33.0 --activate \

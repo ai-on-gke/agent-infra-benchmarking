@@ -168,6 +168,9 @@ def check_case(name: str, case: dict, deploy_workloads: bool = True) -> dict:
     if not isinstance(durable_dirs, list) or not all(isinstance(d, str) and d.startswith("/") for d in durable_dirs):
         raise ValueError(f"case {name}'s `{TYPE}.actor-durable-dirs` must be a list of absolute paths")
 
+    default_memory = {"dax": "16Gi", "scale": "256Mi"}.get(normalized_bench, "2Gi")
+    default_cpu = {"dax": "4", "scale": "100m"}.get(normalized_bench, "2")
+
     cluster_config(name, case)
     return {
         **case,
@@ -177,8 +180,8 @@ def check_case(name: str, case: dict, deploy_workloads: bool = True) -> dict:
             "provider": provider,
             "iterations": iterations,
             "concurrency": concurrency,
-            "actor-memory": options.get("actor-memory", "16Gi" if normalized_bench == "dax" else "2Gi"),
-            "actor-cpu": options.get("actor-cpu", "4" if normalized_bench == "dax" else "2"),
+            "actor-memory": options.get("actor-memory", default_memory),
+            "actor-cpu": options.get("actor-cpu", default_cpu),
             "actor-durable-dirs": durable_dirs,
             "max-failure-ratio": options.get("max-failure-ratio", DEFAULT_MAX_FAILURE_RATIO),
             **({"pause-ms": pause_ms} if normalized_bench == "scale" else {}),

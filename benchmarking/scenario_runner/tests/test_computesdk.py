@@ -85,8 +85,8 @@ class CheckCase(unittest.TestCase):
         self.assertEqual(options["concurrency"], 10)
         self.assertEqual(options["iterations"], 10)
         self.assertEqual(options["pause-ms"], 0)
-        self.assertEqual(options["actor-memory"], "2Gi")
-        self.assertEqual(options["actor-cpu"], "2")
+        self.assertEqual(options["actor-memory"], "256Mi")
+        self.assertEqual(options["actor-cpu"], "100m")
 
     def test_scale_custom_concurrency_and_pause(self):
         raw = {
@@ -238,6 +238,8 @@ class RunComputesdk(unittest.TestCase):
         self.assertEqual(env["CONCURRENCY_TARGET"], "100")
         self.assertEqual(env["LIFECYCLE_PAUSE_MS"], "5000")
         self.assertEqual(env["NODE_OPTIONS"], "--no-warnings --max-old-space-size=12288")
+        self.assertEqual(env["SUBSTRATE_SKIP_EGRESS_POLICY"], "1")
+        self.assertEqual(env["SUBSTRATE_READY_TIMEOUT_MS"], "110000")
         self.assertEqual(env["SUBSTRATE_TEMPLATE"], "computesdk-template")
         for forbidden in ("BENCHMARK_RUN_ID", "BENCHMARKS_PLATFORM_API_KEY", "COMPUTESDK_API_KEY"):
             self.assertNotIn(forbidden, env)
@@ -288,16 +290,28 @@ class RunComputesdk(unittest.TestCase):
         from scenario_runner.scenarios.file import SCENARIOS_FILE, load_scenarios
 
         scenarios = load_scenarios(SCENARIOS_FILE)
-        for concurrency in (10, 100, 1000, 10000, 100000):
+        for concurrency, expected_warmups, expected_nodes, expected_machine in (
+            (10, 1, 10, "c3-standard-22"),
+            (100, 1, 10, "c3-standard-22"),
+            (1000, 0, 10, "c3-standard-22"),
+            (10000, 0, 13, "c3-standard-88"),
+            (100000, 0, 120, "c3-standard-88"),
+        ):
             name = f"scale-{concurrency}"
             self.assertIn(name, scenarios.cases)
             checked = computesdk.check_case(name, scenarios.cases[name])
+            self.assertEqual(checked["repeats"]["warmups"], expected_warmups)
             opts = checked["computesdk"]
             self.assertEqual(opts["benchmark"], "scale")
             self.assertEqual(opts["provider"], "substrate")
             self.assertEqual(opts["concurrency"], concurrency)
             self.assertEqual(opts["iterations"], concurrency)
             self.assertEqual(opts["pause-ms"], 0)
+            self.assertEqual(opts["actor-cpu"], "100m")
+            self.assertEqual(opts["actor-memory"], "256Mi")
+            cluster_cfg = computesdk.cluster_config(name, checked)
+            self.assertEqual(cluster_cfg.sandboxed_nodes, expected_nodes)
+            self.assertEqual(cluster_cfg.sandboxed_machine_type, expected_machine)
 
 
 class RenderApiAndAccessPolicy(unittest.TestCase):

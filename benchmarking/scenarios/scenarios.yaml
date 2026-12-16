@@ -839,6 +839,11 @@ cases:
     computesdk:
       benchmark: scale
       provider: substrate
+      # Dense sandbox sizing matching upstream scale providers (e.g. Tensorlake
+      # 0.1 vCPU / 100 MB, Modal 0.125 CPU) so 10x c3-standard-22 fits ~2,000
+      # simultaneously alive actors instead of capping at 100.
+      actor-cpu: "100m"
+      actor-memory: 256Mi
       install:
         substrate:
           sandbox-class: gvisor
@@ -858,14 +863,32 @@ cases:
         computesdk:
           concurrency: 100
       "1000":
+        repeats:
+          warmups: 0
         computesdk:
           concurrency: 1000
       "10000":
+        repeats:
+          warmups: 0
         computesdk:
           concurrency: 10000
+          # ~860 actors/node at 100m CPU on c3-standard-88 (88 vCPU / 352 GiB)
+          # -> 13 nodes gives ~11,180 actor slots (1,144 C3 vCPUs).
+          infra:
+            cluster:
+              sandboxed-nodes: 13
+              sandboxed-machine-type: c3-standard-88
       "100000":
+        repeats:
+          warmups: 0
         computesdk:
           concurrency: 100000
+          # 120x c3-standard-88 (~860 actors/node, below ateworker's 1000
+          # --max-actors default) gives ~103,000 actor slots (10,560 C3 vCPUs).
+          infra:
+            cluster:
+              sandboxed-nodes: 120
+              sandboxed-machine-type: c3-standard-88
 
   # The scenario-runner's Terraform path on infra/clusters/dummy, which creates
   # no GCP resources and so has nothing to benchmark on.

@@ -255,6 +255,8 @@ def build_benchmark_plan(
             "CONCURRENCY_TARGET": str(concurrency),
             "LIFECYCLE_PAUSE_MS": str(pause_ms),
             "NODE_OPTIONS": "--no-warnings --max-old-space-size=12288",
+            "SUBSTRATE_SKIP_EGRESS_POLICY": base_env.get("SUBSTRATE_SKIP_EGRESS_POLICY", "1"),
+            "SUBSTRATE_READY_TIMEOUT_MS": base_env.get("SUBSTRATE_READY_TIMEOUT_MS", "110000"),
         })
         extra_info["pause_ms"] = pause_ms
         cmd = ["pnpm", "exec", "tsx", "benchmarks/scale/coordinator.ts"]
