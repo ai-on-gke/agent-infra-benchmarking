@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Runs a case of type computesdk: ComputeSDK burst_TTI or DAX benchmark,
+"""Runs a case of type computesdk: ComputeSDK burst_TTI, DAX, or Scale benchmark,
 running on Substrate (or cloud providers) via the computesdk-bench-runner Job of
 computesdk-bench/manifests/runner-job.yaml.
 """
@@ -50,6 +50,7 @@ ROOTFS_IMAGE = "computesdk-bench-rootfs"
 
 POD_START_TIMEOUT_SECS = 600
 WAIT_TIMEOUT_SECS = 3600
+SCALE_WAIT_TIMEOUT_SECS = 7200
 STOP_TIMEOUT_SECS = 150
 DEFAULT_MAX_FAILURE_RATIO = 0.01
 
@@ -61,6 +62,7 @@ KEYS = {
     "provider",
     "iterations",
     "concurrency",
+    "pause-ms",
     "actor-memory",
     "actor-cpu",
     "actor-durable-dirs",
@@ -68,7 +70,7 @@ KEYS = {
 }
 IMAGE_FILES = [images.COMPUTESDK_BENCH_IMAGES]
 
-BENCHMARKS = ("burst-tti", "burst_tti", "dax")
+BENCHMARKS = ("burst-tti", "burst_tti", "dax", "scale")
 PROVIDERS = ("substrate", "e2b", "modal", "daytona")
 PROVIDER_KEYS = {
     "e2b": ("E2B_API_KEY",),
@@ -123,18 +125,41 @@ def check_case(name: str, case: dict, deploy_workloads: bool = True) -> dict:
     bench = options.get("benchmark", "burst-tti")
     if bench not in BENCHMARKS:
         raise ValueError(f"case {name}'s `{TYPE}.benchmark` must be one of {', '.join(BENCHMARKS)}, got {bench!r}")
+    normalized_bench = bench.replace("_", "-")
 
     provider = options.get("provider", "substrate")
-    if provider not in PROVIDERS:
+    if normalized_bench == "scale":
+        if provider != "substrate":
+            raise ValueError(f"case {name}'s `{TYPE}.provider` for `scale` must be substrate, got {provider!r}")
+    elif provider not in PROVIDERS:
         raise ValueError(f"case {name}'s `{TYPE}.provider` must be one of {', '.join(PROVIDERS)}, got {provider!r}")
 
-    iterations = options.get("iterations", 5 if "tti" in bench else 1)
-    if not whole(iterations, 1):
-        raise ValueError(f"case {name}'s `{TYPE}.iterations` must be a whole number >= 1")
+    if normalized_bench == "scale":
+        concurrency = options.get("concurrency", 10)
+        if not whole(concurrency, 1):
+            raise ValueError(f"case {name}'s `{TYPE}.concurrency` must be a whole number >= 1")
+        iterations = options.get("iterations", concurrency)
+        if not whole(iterations, 1):
+            raise ValueError(f"case {name}'s `{TYPE}.iterations` must be a whole number >= 1")
+        if iterations != concurrency:
+            raise ValueError(
+                f"case {name}'s `{TYPE}` scale benchmark launches all sandboxes at once, "
+                f"so `iterations` ({iterations}) must equal `concurrency` ({concurrency})"
+            )
+    else:
+        iterations = options.get("iterations", 5 if "tti" in normalized_bench else 1)
+        if not whole(iterations, 1):
+            raise ValueError(f"case {name}'s `{TYPE}.iterations` must be a whole number >= 1")
 
-    concurrency = options.get("concurrency", 3 if "tti" in bench else 1)
-    if not whole(concurrency, 1):
-        raise ValueError(f"case {name}'s `{TYPE}.concurrency` must be a whole number >= 1")
+        concurrency = options.get("concurrency", 3 if "tti" in normalized_bench else 1)
+        if not whole(concurrency, 1):
+            raise ValueError(f"case {name}'s `{TYPE}.concurrency` must be a whole number >= 1")
+
+    pause_ms = options.get("pause-ms", 0)
+    if "pause-ms" in options and normalized_bench != "scale":
+        raise ValueError(f"case {name}'s `{TYPE}.pause-ms` is only valid for the `scale` benchmark")
+    if not whole(pause_ms, 0):
+        raise ValueError(f"case {name}'s `{TYPE}.pause-ms` must be a whole number >= 0")
 
     if provider == "substrate" and control_plane(case) != SUBSTRATE:
         raise ValueError(f"case {name}'s substrate provider needs `{TYPE}.{INSTALL}.{SUBSTRATE}.{SANDBOX_CLASS}`")
@@ -143,19 +168,23 @@ def check_case(name: str, case: dict, deploy_workloads: bool = True) -> dict:
     if not isinstance(durable_dirs, list) or not all(isinstance(d, str) and d.startswith("/") for d in durable_dirs):
         raise ValueError(f"case {name}'s `{TYPE}.actor-durable-dirs` must be a list of absolute paths")
 
+    default_memory = {"dax": "16Gi", "scale": "256Mi"}.get(normalized_bench, "2Gi")
+    default_cpu = {"dax": "4", "scale": "100m"}.get(normalized_bench, "2")
+
     cluster_config(name, case)
     return {
         **case,
         TYPE: {
-            "benchmark": bench.replace("_", "-"),
+            **options,
+            "benchmark": normalized_bench,
             "provider": provider,
             "iterations": iterations,
             "concurrency": concurrency,
-            "actor-memory": options.get("actor-memory", "16Gi" if bench == "dax" else "2Gi"),
-            "actor-cpu": options.get("actor-cpu", "4" if bench == "dax" else "2"),
+            "actor-memory": options.get("actor-memory", default_memory),
+            "actor-cpu": options.get("actor-cpu", default_cpu),
             "actor-durable-dirs": durable_dirs,
             "max-failure-ratio": options.get("max-failure-ratio", DEFAULT_MAX_FAILURE_RATIO),
-            **options,
+            **({"pause-ms": pause_ms} if normalized_bench == "scale" else {}),
         },
     }
 
@@ -189,9 +218,9 @@ def wait_started(cluster: Cluster) -> None:
     raise ComputeSDKError(f"the {JOB} pod did not start within {POD_START_TIMEOUT_SECS}s")
 
 
-def wait_for_job(cluster: Cluster, stop_logs: Callable[[int], None]) -> None:
+def wait_for_job(cluster: Cluster, stop_logs: Callable[[int], None], timeout_secs: int = WAIT_TIMEOUT_SECS) -> None:
     log("computesdk: waiting for the run to finish")
-    deadline = time.monotonic() + WAIT_TIMEOUT_SECS
+    deadline = time.monotonic() + timeout_secs
     while time.monotonic() < deadline:
         try:
             ended = jobs.job_status(cluster, JOB, NAMESPACE)
@@ -204,7 +233,7 @@ def wait_for_job(cluster: Cluster, stop_logs: Callable[[int], None]) -> None:
             log(f"computesdk: {JOB} completed: {jobs.logs_hint(cluster, JOB, NAMESPACE)}")
             return
         time.sleep(5)
-    raise ComputeSDKTimeout(f"timed out after {WAIT_TIMEOUT_SECS}s; the Job is left running")
+    raise ComputeSDKTimeout(f"timed out after {timeout_secs}s; the Job is left running")
 
 
 def commit(repo: Path) -> str | None:
@@ -255,19 +284,23 @@ def sandboxed_nodes(cluster: Cluster) -> int:
 
 
 def render_api(cli: ate_env.AteEnv, api_image: str) -> str:
-    """env's ate-env-api Deployment and Service, as `ate-env manifest` writes
-    them, in the namespace render_stack makes. The runner's provider reaches
-    environments through it at ate_env.API_ADDR."""
-    manifest = output(
-        cli(
-            "manifest",
-            f"--namespace={ate_env.NAMESPACE}",
-            f"--api-image={api_image}",
-            # Required by the command, but its WorkerPool is dropped for render_stack's.
-            "--worker-image=ko://go.ate.dev/substrate/cmd/ateworker-gvisor",
-        )
-    )
-    docs = [doc for doc in yaml.safe_load_all(manifest) if doc and doc["kind"] in ("Deployment", "Service")]
+    """env's ate-env-api ServiceAccount, Deployment and Service, as `ate-env
+    manifest` writes them, in the namespace render_stack makes. The runner's
+    provider reaches environments through it at ate_env.API_ADDR."""
+    cmd = [
+        "manifest",
+        f"--namespace={ate_env.NAMESPACE}",
+        f"--api-image={api_image}",
+        # Required by the command, but its WorkerPool is dropped for render_stack's.
+        "--worker-image=ko://go.ate.dev/substrate/cmd/ateworker-gvisor",
+    ]
+    if ate_env.active_env_dir() == ate_env.SANDBOXENV_RL_DIR:
+        cmd.append("--insecure-no-auth")
+    manifest = output(cli(*cmd))
+    docs = [
+        doc for doc in yaml.safe_load_all(manifest)
+        if doc and doc["kind"] in ("ServiceAccount", "Deployment", "Service")
+    ]
     return yaml.safe_dump_all(docs, sort_keys=False)
 
 
@@ -332,6 +365,21 @@ def with_api_access(manifest: str) -> str:
                 },
             ]
         )
+    return yaml.safe_dump_all(docs, sort_keys=False)
+
+
+def with_scale_resources(manifest: str) -> str:
+    """Gives the runner pod extra CPU/memory headroom for high-concurrency scale
+    bursts (up to 100k concurrent sandboxes) while keeping scheduling requests low."""
+    docs = [doc for doc in yaml.safe_load_all(manifest) if doc]
+    for doc in docs:
+        if doc["kind"] != "Job":
+            continue
+        container = doc["spec"]["template"]["spec"]["containers"][0]
+        container["resources"] = {
+            "requests": {"cpu": "2", "memory": "2Gi"},
+            "limits": {"cpu": "8", "memory": "16Gi"},
+        }
     return yaml.safe_dump_all(docs, sort_keys=False)
 
 
@@ -422,6 +470,8 @@ def deploy_computesdk_workload(
 
     with workloads.kubectl_ate(cluster) as ate:
         ate_env.grant_api(ate, COMPUTESDK_ATESPACE, also=(runner_principal(cluster),))
+        if ate_env.active_env_dir() == ate_env.SANDBOXENV_RL_DIR:
+            ate_env.ensure_router_spiffe(cluster)
         stream(cluster.kubectl("apply", "-f", "-"), input=api)
         stream(
             cluster.kubectl(
@@ -487,7 +537,7 @@ def run(
 
     info = run_info.collect(
         cluster, case, cluster_config(name, case), COMPUTESDK_TEMPLATE if on_substrate else None, template_data,
-        {RUNNER_IMAGE: runner_image}, bucket, pool=(COMPUTESDK_ATESPACE, COMPUTESDK_POOL),
+        {RUNNER_IMAGE: runner_image}, bucket, pool=(COMPUTESDK_ATESPACE, COMPUTESDK_POOL) if on_substrate else None,
     )
     info["computesdk_benchmarks_commit"] = commit(COMPUTESDK_DIR)
     info["repeat"] = repeat or None
@@ -499,6 +549,7 @@ def run(
         "BENCHMARK_PROVIDER": provider,
         "BENCHMARK_ITERATIONS": str(options["iterations"]),
         "BENCHMARK_CONCURRENCY": str(options["concurrency"]),
+        "LIFECYCLE_PAUSE_MS": str(options.get("pause-ms", 0)),
         "SUBSTRATE_ATESPACE": COMPUTESDK_ATESPACE,
         "SUBSTRATE_TEMPLATE": COMPUTESDK_TEMPLATE,
         "SUBSTRATE_ENV_API_ADDR": ate_env.API_ADDR,
@@ -529,23 +580,27 @@ def run(
     log(f"computesdk: deleting previous {JOB}")
     stream(cluster.kubectl("delete", "job", JOB, "--ignore-not-found", "--cascade=foreground", "--wait", namespace=NAMESPACE))
 
+    pause_note = f", pause_ms: {options['pause-ms']}" if benchmark == "scale" else ""
     log(
         f"computesdk: running {name} ({benchmark}) on {provider} (run {run_id}):\n"
         f"  runner: {runner_image}\n"
-        f"  iterations: {options['iterations']}, concurrency: {options['concurrency']}\n"
+        f"  iterations: {options['iterations']}, concurrency: {options['concurrency']}{pause_note}\n"
         f"  reports: gs://{bucket}/{report_prefix}/{run_id}/{folder}/"
     )
     job_manifest = Template(MANIFEST.read_text()).substitute(values)
     if on_substrate:
         job_manifest = with_api_access(job_manifest)
+    if benchmark == "scale":
+        job_manifest = with_scale_resources(job_manifest)
     started = f"{datetime.now(timezone.utc):%Y-%m-%dT%H:%M:%SZ}"
     stream(cluster.kubectl("apply", "-f", "-"), input=job_manifest)
 
     still_running = False
+    wait_timeout = SCALE_WAIT_TIMEOUT_SECS if benchmark == "scale" else WAIT_TIMEOUT_SECS
     try:
         wait_started(cluster)
         with jobs.follow_logs(cluster, JOB, NAMESPACE) as stop_logs:
-            wait_for_job(cluster, stop_logs)
+            wait_for_job(cluster, stop_logs, timeout_secs=wait_timeout)
     except ComputeSDKTimeout:
         still_running = True
         raise

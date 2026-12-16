@@ -12,9 +12,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""The computesdk-bench runner entrypoint: runs burst_TTI or DAX benchmark on
-Substrate (or cloud providers) via ComputeSDK, produces results JSON and SVG
-charts, writes run.json and computesdk_stats.csv, and uploads all artifacts to
+"""The computesdk-bench runner entrypoint: runs burst_TTI, DAX, or Scale
+benchmark on Substrate (or cloud providers) via ComputeSDK, produces results
+JSON (and SVG charts for burst_TTI/DAX), writes run.json and
+computesdk_stats.csv, and uploads all artifacts to
 gs://<REPORT_BUCKET>/<REPORT_PREFIX>/<BENCHMARK_RUN_ID>/<BENCHMARK_REPORT_FOLDER>/.
 """
 
@@ -101,6 +102,54 @@ def generate_stats_csv(benchmark_name: str, results_json_path: Path, out_csv_pat
         return
     try:
         data = json.loads(results_json_path.read_text())
+        if benchmark_name == "scale":
+            attempted = data.get("sandboxes_attempted") or 0
+            succeeded = data.get("sandboxes_succeeded") or 0
+            success_rate = round(succeeded / attempted, 4) if attempted else 0.0
+            alloc = data.get("latency_distribution") or {}
+            first_cmd = data.get("first_command_distribution") or {}
+            tti = data.get("tti_distribution") or {}
+            conc = data.get("concurrency_summary") or {}
+            with out_csv_path.open("w", newline="") as f:
+                writer = csv.writer(f)
+                writer.writerow([
+                    "provider",
+                    "sandboxes_attempted",
+                    "sandboxes_succeeded",
+                    "partials",
+                    "readiness_failures",
+                    "failures",
+                    "success_rate",
+                    "peak_concurrent",
+                    "total_run_ms",
+                    "alloc_p50_ms",
+                    "alloc_p95_ms",
+                    "alloc_p99_ms",
+                    "first_command_p50_ms",
+                    "tti_p50_ms",
+                    "tti_p95_ms",
+                    "tti_p99_ms",
+                ])
+                writer.writerow([
+                    data.get("provider"),
+                    attempted,
+                    succeeded,
+                    data.get("partials"),
+                    data.get("readiness_failures"),
+                    data.get("failures"),
+                    success_rate,
+                    conc.get("peak_concurrent"),
+                    conc.get("total_run_ms"),
+                    alloc.get("p50_ms", data.get("p50_latency_ms")),
+                    alloc.get("p95_ms"),
+                    alloc.get("p99_ms", data.get("p99_latency_ms")),
+                    first_cmd.get("p50_ms"),
+                    tti.get("p50_ms"),
+                    tti.get("p95_ms"),
+                    tti.get("p99_ms"),
+                ])
+            return
+
         results = data.get("results") or []
         if not results:
             return
@@ -142,6 +191,81 @@ def generate_stats_csv(benchmark_name: str, results_json_path: Path, out_csv_pat
         print(f"Failed to generate stats CSV: {exc}", file=sys.stderr)
 
 
+def build_benchmark_plan(
+    benchmark_name: str,
+    provider: str,
+    iterations: str,
+    concurrency: str,
+    base_env: dict[str, str],
+    app_dir: Path = APP_DIR,
+) -> tuple[list[str], dict[str, str], list[str] | None, Path, Path | None, dict]:
+    """Returns (cmd, env, svg_cmd, result_src, svg_src, extra_info) for a benchmark."""
+    env = {
+        **base_env,
+        "BENCHSDK_NO_INGEST": "1",
+        "NODE_OPTIONS": "--no-warnings",
+    }
+    extra_info: dict[str, object] = {
+        "benchmark_name": benchmark_name,
+        "provider": provider,
+        "iterations": iterations,
+        "concurrency": concurrency,
+    }
+
+    if benchmark_name in ("burst-tti", "tti"):
+        bench_file = "benchmarks/sandbox/tti.bench.ts"
+        svg_cmd: list[str] | None = ["pnpm", "run", "generate-svg:burst"]
+        result_src = app_dir / "results" / "burst_tti" / "latest.json"
+        svg_src: Path | None = app_dir / "burst_tti.svg"
+        cmd = [
+            "pnpm", "exec", "tsx", "packages/benchsdk-runner/dist/bin.js", "run",
+            bench_file,
+            "--iterations", str(iterations),
+            "--concurrency", str(concurrency),
+            "--provider", provider,
+            "--dry-run",
+        ]
+        return cmd, env, svg_cmd, result_src, svg_src, extra_info
+
+    if benchmark_name == "dax":
+        bench_file = "benchmarks/sandbox/dax.bench.ts"
+        svg_cmd = ["pnpm", "run", "generate-dax-svg"]
+        result_src = app_dir / "results" / "sandbox-dax" / "latest.json"
+        svg_src = app_dir / "dax.svg"
+        cmd = [
+            "pnpm", "exec", "tsx", "packages/benchsdk-runner/dist/bin.js", "run",
+            bench_file,
+            "--iterations", str(iterations),
+            "--concurrency", str(concurrency),
+            "--provider", provider,
+            "--dry-run",
+        ]
+        return cmd, env, svg_cmd, result_src, svg_src, extra_info
+
+    if benchmark_name == "scale":
+        run_id = base_env.get("BENCHMARK_RUN_ID") or f"scale-{provider}-{int(time.time())}"
+        pause_ms = base_env.get("LIFECYCLE_PAUSE_MS", "0")
+        # Keep coordinator.ts in local/artifacts-only mode so it writes results/scale/latest.json
+        # instead of attempting to claim a remote BenchSDK platform worker.
+        for key in ("BENCHMARK_RUN_ID", "BENCHMARKS_PLATFORM_API_KEY", "COMPUTESDK_API_KEY"):
+            env.pop(key, None)
+        env.update({
+            "RUN_ID": run_id,
+            "PROVIDER": provider,
+            "CONCURRENCY_TARGET": str(concurrency),
+            "LIFECYCLE_PAUSE_MS": str(pause_ms),
+            "NODE_OPTIONS": "--no-warnings --max-old-space-size=12288",
+            "SUBSTRATE_SKIP_EGRESS_POLICY": base_env.get("SUBSTRATE_SKIP_EGRESS_POLICY", "1"),
+            "SUBSTRATE_READY_TIMEOUT_MS": base_env.get("SUBSTRATE_READY_TIMEOUT_MS", "110000"),
+        })
+        extra_info["pause_ms"] = pause_ms
+        cmd = ["pnpm", "exec", "tsx", "benchmarks/scale/coordinator.ts"]
+        result_src = app_dir / "results" / "scale" / "latest.json"
+        return cmd, env, None, result_src, None, extra_info
+
+    raise ValueError(f"Unknown benchmark name: {benchmark_name}")
+
+
 def main() -> int:
     def handle_signal(signum: int, _) -> None:
         raise Stopped(signum)
@@ -154,50 +278,25 @@ def main() -> int:
 
     benchmark_name = os.environ.get("BENCHMARK_NAME", "burst-tti").lower().replace("_", "-")
     provider = os.environ.get("BENCHMARK_PROVIDER", "substrate")
-    iterations = os.environ.get("BENCHMARK_ITERATIONS", "5" if benchmark_name == "burst-tti" else "1")
-    concurrency = os.environ.get("BENCHMARK_CONCURRENCY", "3" if benchmark_name == "burst-tti" else "1")
+    default_concurrency = "10" if benchmark_name == "scale" else ("3" if benchmark_name in ("burst-tti", "tti") else "1")
+    default_iterations = default_concurrency if benchmark_name == "scale" else ("5" if benchmark_name in ("burst-tti", "tti") else "1")
+    iterations = os.environ.get("BENCHMARK_ITERATIONS", default_iterations)
+    concurrency = os.environ.get("BENCHMARK_CONCURRENCY", default_concurrency)
 
-    # Target benchmark file
-    if benchmark_name in ("burst-tti", "tti"):
-        bench_file = "benchmarks/sandbox/tti.bench.ts"
-        svg_cmd = ["pnpm", "run", "generate-svg:burst"]
-        result_src = APP_DIR / "results" / "burst_tti" / "latest.json"
-        svg_src = APP_DIR / "burst_tti.svg"
-    elif benchmark_name == "dax":
-        bench_file = "benchmarks/sandbox/dax.bench.ts"
-        svg_cmd = ["pnpm", "run", "generate-dax-svg"]
-        result_src = APP_DIR / "results" / "sandbox-dax" / "latest.json"
-        svg_src = APP_DIR / "dax.svg"
-    else:
-        print(f"Unknown benchmark name: {benchmark_name}", file=sys.stderr)
+    try:
+        cmd, env, svg_cmd, result_src, svg_src, extra_info = build_benchmark_plan(
+            benchmark_name, provider, iterations, concurrency, dict(os.environ)
+        )
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
         return FAILED_EXIT
-
-    env = {
-        **os.environ,
-        "BENCHSDK_NO_INGEST": "1",
-        "NODE_OPTIONS": "--no-warnings",
-    }
-
-    cmd = [
-        "pnpm", "exec", "tsx", "packages/benchsdk-runner/dist/bin.js", "run",
-        bench_file,
-        "--iterations", str(iterations),
-        "--concurrency", str(concurrency),
-        "--provider", provider,
-        "--dry-run",
-    ]
 
     print(f"Running ComputeSDK benchmark: {' '.join(cmd)}", flush=True)
     started = time.time()
     exit_status = 0
-    extra_info = {
-        "benchmark_name": benchmark_name,
-        "provider": provider,
-        "iterations": iterations,
-        "concurrency": concurrency,
-    }
 
     log_path = REPORT_DIR / "runner.log"
+    proc: subprocess.Popen | None = None
     with log_path.open("w") as log_file:
         try:
             proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)
@@ -209,6 +308,12 @@ def main() -> int:
             exit_status = proc.returncode
         except Stopped as stop:
             print(f"Interrupted by signal {stop.signum}", flush=True)
+            if proc and proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=30)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
             exit_status = 128 + stop.signum
         except Exception as exc:
             print(f"Benchmark execution failed: {exc}", file=sys.stderr)
@@ -217,7 +322,7 @@ def main() -> int:
     ended = time.time()
 
     # Re-generate visual chart
-    if exit_status == 0:
+    if exit_status == 0 and svg_cmd:
         try:
             print(f"Generating SVG chart: {' '.join(svg_cmd)}", flush=True)
             subprocess.run(svg_cmd, check=True, env=env)
@@ -229,7 +334,7 @@ def main() -> int:
         shutil.copy2(result_src, REPORT_DIR / "results.json")
         generate_stats_csv(benchmark_name, REPORT_DIR / "results.json", REPORT_DIR / "computesdk_stats.csv")
 
-    if svg_src.is_file():
+    if svg_src and svg_src.is_file():
         shutil.copy2(svg_src, REPORT_DIR / svg_src.name)
 
     write_run_json(started, ended, exit_status, extra_info)
