@@ -43,6 +43,7 @@ from . import ate_env, jobs, node_probe
 
 MANIFEST = RUNNER_DIR.parent / "computesdk-bench" / "manifests" / "runner-job.yaml"
 COMPUTESDK_DIR = ate_env.DEPENDENCY_REPOS / "computesdk-benchmarks"
+PROVIDER_DIR = RUNNER_DIR.parent / "computesdk-bench" / "image" / "substrate"
 JOB = "computesdk-bench-runner"
 NAMESPACE = jobs.NAMESPACE
 RUNNER_IMAGE = "computesdk-bench-runner"
@@ -279,7 +280,7 @@ def check_protos() -> None:
     protos = Path("proto") / "ateenv" / "v1alpha"
     for name in ("env.proto", "guest.proto"):
         if (ate_env.ENV_DIR / protos / name).read_bytes() != (
-            COMPUTESDK_DIR / "benchmarks" / "sandbox" / protos / name
+            PROVIDER_DIR / protos / name
         ).read_bytes():
             raise ComputeSDKError(f"the provider's {name} is not the env submodule's: copy it from {ate_env.ENV_DIR / protos}")
 

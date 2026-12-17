@@ -37,6 +37,14 @@ COPY --from=computesdk-benchmarks . /app/
 RUN corepack enable && corepack prepare pnpm@10.33.0 --activate \
  && pnpm install --frozen-lockfile
 
+# The Substrate provider and the benchmarks that add it to upstream's providers
+COPY substrate /app/substrate
+RUN cd /app/substrate && pnpm install --ignore-workspace --frozen-lockfile
+
+# DAX typechecks two packages at a time
+RUN grep -qx '  bun typecheck' benchmarks/scripts/dax-benchmark.sh \
+ && sed -i 's/^  bun typecheck$/  bun typecheck -- --concurrency=2/' benchmarks/scripts/dax-benchmark.sh
+
 # Copy runner entrypoint
 COPY run_computesdk.py /app/run_computesdk.py
 

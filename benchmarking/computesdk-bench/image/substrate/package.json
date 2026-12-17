@@ -1,0 +1,11 @@
+{
+  "name": "computesdk-substrate-provider",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@computesdk/provider": "2.1.24",
+    "@grpc/grpc-js": "1.14.7",
+    "@grpc/proto-loader": "0.8.1"
+  },
+  "packageManager": "pnpm@10.33.0"
+}

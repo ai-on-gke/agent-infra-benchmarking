@@ -1,0 +1,48 @@
+syntax = "proto3";
+
+// The part of Substrate's api/ateapi/v1/ateapi.proto the provider calls, with
+// only the fields it sets.
+package substrate.ateapi.v1;
+
+service Control {
+  rpc CreateActorEgressPolicy(CreateActorEgressPolicyRequest) returns (EgressPolicy);
+}
+
+message ObjectRef {
+  string atespace = 1;
+  string name = 2;
+}
+
+message ResourceMetadata {
+  string atespace = 1;
+  string name = 2;
+}
+
+message CreateActorEgressPolicyRequest {
+  ObjectRef actor = 1;
+  EgressPolicy egress_policy = 2;
+}
+
+message EgressPolicy {
+  ResourceMetadata metadata = 1;
+  repeated EgressRule rules = 2;
+}
+
+message EgressRule {
+  HttpRule http = 1;
+  TlsPassthroughRule tls_passthrough = 3;
+}
+
+message HttpRule {
+  repeated string hostnames = 1;
+  Ports ports = 2;
+}
+
+message TlsPassthroughRule {
+  repeated string hostnames = 1;
+  Ports ports = 2;
+}
+
+message Ports {
+  repeated int32 numbers = 2;
+}

@@ -159,12 +159,12 @@ def main() -> int:
 
     # Target benchmark file
     if benchmark_name in ("burst-tti", "tti"):
-        bench_file = "benchmarks/sandbox/tti.bench.ts"
+        bench_file = "substrate/tti.bench.ts"
         svg_cmd = ["pnpm", "run", "generate-svg:burst"]
         result_src = APP_DIR / "results" / "burst_tti" / "latest.json"
         svg_src = APP_DIR / "burst_tti.svg"
     elif benchmark_name == "dax":
-        bench_file = "benchmarks/sandbox/dax.bench.ts"
+        bench_file = "substrate/dax.bench.ts"
         svg_cmd = ["pnpm", "run", "generate-dax-svg"]
         result_src = APP_DIR / "results" / "sandbox-dax" / "latest.json"
         svg_src = APP_DIR / "dax.svg"
