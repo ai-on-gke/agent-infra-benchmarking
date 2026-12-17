@@ -1,4 +1,4 @@
-# ComputeSDK benchmark runner Job (burst_TTI & DAX)
+# ComputeSDK benchmark runner Job (burst_TTI, DAX & Scale)
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -29,6 +29,8 @@ spec:
           value: "${BENCHMARK_ITERATIONS}"
         - name: BENCHMARK_CONCURRENCY
           value: "${BENCHMARK_CONCURRENCY}"
+        - name: LIFECYCLE_PAUSE_MS
+          value: "${LIFECYCLE_PAUSE_MS}"
         - name: SUBSTRATE_ATESPACE
           value: "${SUBSTRATE_ATESPACE}"
         - name: SUBSTRATE_TEMPLATE

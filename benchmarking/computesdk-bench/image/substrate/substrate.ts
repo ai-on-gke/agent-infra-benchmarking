@@ -186,23 +186,35 @@ const EGRESS_RULES = [
 ];
 
 // Substrate's API, for every sandbox's egress policy over one connection:
-// kubectl-ate is a process and an API-server port-forward for each. Undefined
-// when SUBSTRATE_API_ADDR is unset, and once a call through it has failed.
+// kubectl-ate is a process and an API-server port-forward for each. Only used
+// when SUBSTRATE_API_ADDR is set; never falls back to spawning kubectl-ate on
+// transient/timeout failures, which would fork-bomb under high concurrency.
 let control: any;
-let controlFailed = false;
+let controlWarned = false;
+const TOKEN_CACHE_MS = 30_000;
+let cachedToken: { value: string; expiresAt: number } | undefined;
 
 function controlClient(): any {
   const addr = process.env.SUBSTRATE_API_ADDR;
-  if (!addr || controlFailed) return undefined;
+  if (!addr) return undefined;
   if (!control) {
     const ca = fs.readFileSync(process.env.SUBSTRATE_API_CA_FILE || DEFAULT_API_CA_FILE);
     const tokenFile = process.env.SUBSTRATE_API_TOKEN_FILE || DEFAULT_API_TOKEN_FILE;
-    // Read for each call, as the kubelet rotates it.
+    // Cache briefly so high-concurrency bursts don't open thousands of FDs,
+    // while still picking up kubelet token rotations.
     const token = grpc.credentials.createFromMetadataGenerator((_params, callback) => {
+      const now = Date.now();
+      if (cachedToken && now < cachedToken.expiresAt) {
+        const md = new grpc.Metadata();
+        md.set('authorization', `Bearer ${cachedToken.value}`);
+        return callback(null, md);
+      }
       fs.readFile(tokenFile, 'utf8', (err, data) => {
         if (err) return callback(err);
+        const value = data.trim();
+        cachedToken = { value, expiresAt: Date.now() + TOKEN_CACHE_MS };
         const md = new grpc.Metadata();
-        md.set('authorization', `Bearer ${data.trim()}`);
+        md.set('authorization', `Bearer ${value}`);
         callback(null, md);
       });
     });
@@ -224,11 +236,14 @@ function kubectlAteEgressPolicy(kubectlAte: string, sandbox: SubstrateSandbox): 
 }
 
 // Best effort, as before: a sandbox without one still runs commands. Returns
-// which of the two created it.
+// what created it, or why nothing did.
 async function createEgressPolicy(kubectlAte: string, sandbox: SubstrateSandbox): Promise<string> {
-  try {
-    const client = controlClient();
-    if (client) {
+  if (process.env.SUBSTRATE_SKIP_EGRESS_POLICY === '1') {
+    return 'skipped';
+  }
+  const client = controlClient();
+  if (client) {
+    try {
       await unary(
         client,
         'CreateActorEgressPolicy',
@@ -239,14 +254,15 @@ async function createEgressPolicy(kubectlAte: string, sandbox: SubstrateSandbox)
         API_EGRESS_TIMEOUT_MS,
       );
       return 'api';
+    } catch (e: any) {
+      if (!controlWarned) {
+        console.error(
+          `substrate: creating egress policies through ${process.env.SUBSTRATE_API_ADDR} failed (skipping best-effort, not spawning kubectl-ate): ${e.details || e.message || e}`,
+        );
+        controlWarned = true;
+      }
+      return 'api-failed';
     }
-  } catch (e: any) {
-    if (!controlFailed) {
-      console.error(
-        `substrate: creating egress policies through ${process.env.SUBSTRATE_API_ADDR} failed, using kubectl-ate from here on: ${e.details || e.message || e}`,
-      );
-    }
-    controlFailed = true;
   }
   await kubectlAteEgressPolicy(kubectlAte, sandbox);
   return 'kubectl-ate';

@@ -45,6 +45,10 @@ RUN cd /app/substrate && pnpm install --ignore-workspace --frozen-lockfile
 RUN grep -qx '  bun typecheck' benchmarks/scripts/dax-benchmark.sh \
  && sed -i 's/^  bun typecheck$/  bun typecheck -- --concurrency=2/' benchmarks/scripts/dax-benchmark.sh
 
+# Scale saves its summary where it has no BenchSDK platform worker to upload it to
+RUN grep -q 'artifacts-only mode: no claimed worker' benchmarks/scale/coordinator.ts \
+ && sed -i '/artifacts-only mode: no claimed worker/a\      if (meta) { fs.mkdirSync("results/scale", { recursive: true }); fs.writeFileSync("results/scale/latest.json", JSON.stringify(meta, null, 2)); }' benchmarks/scale/coordinator.ts
+
 # Copy runner entrypoint
 COPY run_computesdk.py /app/run_computesdk.py
 

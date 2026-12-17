@@ -19,6 +19,7 @@ run's Jobs and cleanup.json, what the run left in its atespace."""
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 import subprocess
 import time
@@ -88,11 +89,19 @@ def record_cleanup(cluster: Cluster, atespace: str, bucket: str, report_prefix: 
             # Kept current, so a list that fails later leaves the last one seen.
             left = record["left"] = actors()
             record["listed"] = True
-            for actor in left:
-                proc = subprocess.run(ate("delete", "actor", actor["name"], "-a", atespace),
-                                      capture_output=True, text=True)  # fmt: skip
-                if proc.returncode:
-                    record["delete_failed"][actor["name"]] = proc.stderr.strip()
+            if left:
+                log(f"reports: deleting {len(left)} leftover actor(s) in {atespace}")
+
+                def delete_one(actor_name: str) -> tuple[str, str]:
+                    proc = subprocess.run(
+                        ate("delete", "actor", actor_name, "-a", atespace), capture_output=True, text=True
+                    )
+                    return actor_name, (proc.stderr.strip() if proc.returncode else "")
+
+                with ThreadPoolExecutor(max_workers=16) as pool:
+                    for actor_name, err in pool.map(delete_one, [a["name"] for a in left]):
+                        if err:
+                            record["delete_failed"][actor_name] = err
             record["deleted"] = len(left) - len(record["delete_failed"])
             deadline = time.monotonic() + ACTOR_DELETE_WAIT_SECS
             while left and time.monotonic() < deadline:

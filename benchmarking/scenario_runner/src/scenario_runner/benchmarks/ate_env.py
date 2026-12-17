@@ -42,11 +42,22 @@ ENV_DIR = DEPENDENCY_REPOS / "env"
 SANDBOXENV_RL_DIR = DEPENDENCY_REPOS / "sandboxenv-rl"
 
 
+class EnvError(RuntimeError):
+    pass
+
+
 def active_env_dir() -> Path:
     """sandboxenv-rl when it is checked out, else env."""
     if (SANDBOXENV_RL_DIR / "go.mod").is_file():
         return SANDBOXENV_RL_DIR
     return ENV_DIR
+
+
+def api_principal() -> str:
+    """Substrate's name for ate-env-api: its dedicated ServiceAccount in
+    sandboxenv-rl, or the namespace's default ServiceAccount in env."""
+    sa = API if active_env_dir() == SANDBOXENV_RL_DIR else "default"
+    return f"user:system:serviceaccount:{NAMESPACE}:{sa}"
 
 
 PACKAGES = ["./cmd/ate-env-api", "./cmd/ate-env-guest"]
@@ -105,10 +116,12 @@ def grant_api(ate: workloads.KubectlAte, atespace: str = ENV_ATESPACE, also: tup
     """Creates atespace and makes ate-env-api an editor of it, as env's README
     has a Substrate administrator do before deploying it: ate-env-api fails to
     start without access to it. The principals in also are made editors with
-    it. An access policy the atespace already has is kept, and refused if it
-    lacks ate-env-api; one that lacks any of also is only warned about."""
+    it. If the atespace already has an access policy missing any of them, it is
+    updated to bind them as editors."""
     workloads.ensure_atespace(ate, atespace)
-    policy = yaml.safe_dump({"bindings": [{"role": "editor", "members": [API_PRINCIPAL, *also]}]})
+    principal = api_principal()
+    wanted = list(dict.fromkeys([principal, *also]))
+    policy = yaml.safe_dump({"metadata": {"name": "default"}, "bindings": [{"role": "editor", "members": wanted}]})
     created = subprocess.run(
         ate("create", "access-policy", "-a", atespace, "-f", "-"), input=policy, text=True, capture_output=True
     )
@@ -117,11 +130,37 @@ def grant_api(ate: workloads.KubectlAte, atespace: str = ENV_ATESPACE, also: tup
     existing = subprocess.run(ate("get", "access-policy", "-a", atespace, "-o", "yaml"), text=True, capture_output=True)
     if existing.returncode:
         raise EnvError(f"cannot create atespace {atespace}'s access policy: {created.stderr.strip()}")
-    if API_PRINCIPAL not in existing.stdout:
-        raise EnvError(f"atespace {atespace}'s access policy does not bind {API_PRINCIPAL}; add it as an editor")
-    for member in also:
-        if member not in existing.stdout:
-            log(f"env: atespace {atespace}'s access policy does not bind {member}; add it as an editor", "WARNING")
+    doc = yaml.safe_load(existing.stdout) or {}
+    bindings = list(doc.get("bindings") or [])
+    bound = {
+        member
+        for b in bindings
+        if b.get("role") in ("editor", "owner")
+        for member in (b.get("members") or ())
+    }
+    missing = [member for member in wanted if member not in bound]
+    if not missing:
+        return
+    editor = next((b for b in bindings if b.get("role") == "editor"), None)
+    if editor is None:
+        bindings.append({"role": "editor", "members": missing})
+    else:
+        editor["members"] = list(dict.fromkeys([*(editor.get("members") or ()), *missing]))
+    doc["bindings"] = bindings
+    updated = subprocess.run(
+        ate("update", "access-policy", "-a", atespace, "-f", "-"),
+        input=yaml.safe_dump(doc, sort_keys=False),
+        text=True,
+        capture_output=True,
+    )
+    if not updated.returncode:
+        return
+    if principal in missing:
+        raise EnvError(
+            f"atespace {atespace}'s access policy does not bind {principal} and update failed: {updated.stderr.strip()}"
+        )
+    for member in missing:
+        log(f"env: atespace {atespace}'s access policy does not bind {member}; add it as an editor", "WARNING")
 
 
 def render_stack(

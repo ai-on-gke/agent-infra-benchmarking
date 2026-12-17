@@ -827,6 +827,69 @@ cases:
           sandboxed-nodes: 10
           sandboxed-machine-type: c3-standard-22
 
+  # ComputeSDK Scale benchmark: launches N sandboxes simultaneously at t=0,
+  # checks initial readiness (`node -v`) while holding all survivors alive,
+  # re-checks liveness across the full pool, and destroys them together. Uses
+  # ComputeSDK's upstream default (no extra pause) and matches its scale tiers
+  # up to the 100k burst target.
+  scale:
+    repeats:
+      count: 1
+      warmups: 1
+    computesdk:
+      benchmark: scale
+      provider: substrate
+      # Dense sandbox sizing matching upstream scale providers (e.g. Tensorlake
+      # 0.1 vCPU / 100 MB, Modal 0.125 CPU) so 10x c3-standard-22 fits ~2,000
+      # simultaneously alive actors instead of capping at 100.
+      actor-cpu: "100m"
+      actor-memory: 256Mi
+      install:
+        substrate:
+          sandbox-class: gvisor
+          podcert:
+            workers-per-signer: 16
+            kube-api-qps: 200
+            kube-api-burst: 400
+      infra:
+        cluster:
+          sandboxed-nodes: 10
+          sandboxed-machine-type: c3-standard-22
+    variants:
+      "10":
+        computesdk:
+          concurrency: 10
+      "100":
+        computesdk:
+          concurrency: 100
+      "1000":
+        repeats:
+          warmups: 0
+        computesdk:
+          concurrency: 1000
+      "10000":
+        repeats:
+          warmups: 0
+        computesdk:
+          concurrency: 10000
+          # ~860 actors/node at 100m CPU on c3-standard-88 (88 vCPU / 352 GiB)
+          # -> 13 nodes gives ~11,180 actor slots (1,144 C3 vCPUs).
+          infra:
+            cluster:
+              sandboxed-nodes: 13
+              sandboxed-machine-type: c3-standard-88
+      "100000":
+        repeats:
+          warmups: 0
+        computesdk:
+          concurrency: 100000
+          # 120x c3-standard-88 (~860 actors/node, below ateworker's 1000
+          # --max-actors default) gives ~103,000 actor slots (10,560 C3 vCPUs).
+          infra:
+            cluster:
+              sandboxed-nodes: 120
+              sandboxed-machine-type: c3-standard-88
+
   # The scenario-runner's Terraform path on infra/clusters/dummy, which creates
   # no GCP resources and so has nothing to benchmark on.
   dummy:
