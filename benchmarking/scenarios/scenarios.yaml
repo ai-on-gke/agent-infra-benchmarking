@@ -890,6 +890,141 @@ cases:
               sandboxed-nodes: 120
               sandboxed-machine-type: c3-standard-88
 
+  # ComputeSDK Stealth (Tier 1) — Sandbox Burst Survival: launches a burst of
+  # sandboxes concurrently, holds them idle for 60s, verifies liveness on all
+  # survivors, and destroys them.
+  burst-survival:
+    repeats:
+      count: 1
+      warmups: 1
+    computesdk:
+      benchmark: burst-survival
+      provider: substrate
+      iterations: 3
+      concurrency: 1
+      burst-count: 5
+      idle-ms: 60000
+      install:
+        substrate:
+          sandbox-class: gvisor
+          podcert:
+            workers-per-signer: 16
+            kube-api-qps: 200
+            kube-api-burst: 400
+      infra:
+        cluster:
+          sandboxed-nodes: 1
+          sandboxed-machine-type: c3-standard-22
+
+  # ComputeSDK Stealth (Tier 1) — Sandbox Rootfs: measures root disk sequential
+  # write/read throughput (256 MiB), 100x64 KiB small-file ops, and POSIX
+  # filesystem probes.
+  rootfs:
+    repeats:
+      count: 1
+      warmups: 1
+    computesdk:
+      benchmark: rootfs
+      provider: substrate
+      iterations: 2
+      concurrency: 1
+      install:
+        substrate:
+          sandbox-class: gvisor
+      infra:
+        cluster:
+          sandboxed-nodes: 1
+          sandboxed-machine-type: c3-standard-22
+
+  # ComputeSDK Stealth (Tier 1) — Sandbox Filesystem I/O: runs the deterministic
+  # SQLite suite inside a sandbox across default (WAL), fsync (FULL), and large
+  # (50k-row) modes.
+  fs-io:
+    repeats:
+      count: 1
+      warmups: 1
+    computesdk:
+      benchmark: fs-io
+      provider: substrate
+      iterations: 3
+      concurrency: 1
+      install:
+        substrate:
+          sandbox-class: gvisor
+      infra:
+        cluster:
+          sandboxed-nodes: 1
+          sandboxed-machine-type: c3-standard-22
+
+  # ComputeSDK Stealth (Tier 1) — Sandbox OS Capabilities: runs docker-preflight.sh
+  # inside a sandbox to probe namespaces, cgroups, devices, overlayfs, sysctls,
+  # capabilities, syscalls, and egress reachability.
+  os-capabilities:
+    repeats:
+      count: 1
+      warmups: 1
+    computesdk:
+      benchmark: os-capabilities
+      provider: substrate
+      iterations: 3
+      concurrency: 1
+      install:
+        substrate:
+          sandbox-class: gvisor
+      infra:
+        cluster:
+          sandboxed-nodes: 1
+          sandboxed-machine-type: c3-standard-22
+
+  # ComputeSDK Stealth (Tier 1) — Sandbox CPU Burst: over-tasks a 1 vCPU / 2 GiB
+  # sandbox with worker threads to measure CPU delivery and burst headroom.
+  cpu-burst:
+    repeats:
+      count: 1
+      warmups: 1
+    computesdk:
+      benchmark: cpu-burst
+      provider: substrate
+      iterations: 5
+      concurrency: 1
+      actor-cpu: "1"
+      actor-memory: 2Gi
+      install:
+        substrate:
+          sandbox-class: gvisor
+      infra:
+        cluster:
+          sandboxed-nodes: 1
+          sandboxed-machine-type: c3-standard-22
+
+  # ComputeSDK Stealth (Tier 1) — Sandbox Burst TTI 1k: launches 1,000 sandboxes
+  # in one concurrent wave, runs `node -v`, holds the full fleet for 60s, runs
+  # liveness checks across all boxes, and tears them down.
+  burst-tti-1k:
+    repeats:
+      count: 1
+      warmups: 0
+    computesdk:
+      benchmark: burst-tti-1k
+      provider: substrate
+      iterations: 1
+      concurrency: 1
+      burst-count: 1000
+      idle-ms: 60000
+      actor-cpu: "100m"
+      actor-memory: 256Mi
+      install:
+        substrate:
+          sandbox-class: gvisor
+          podcert:
+            workers-per-signer: 16
+            kube-api-qps: 200
+            kube-api-burst: 400
+      infra:
+        cluster:
+          sandboxed-nodes: 10
+          sandboxed-machine-type: c3-standard-22
+
   # The scenario-runner's Terraform path on infra/clusters/dummy, which creates
   # no GCP resources and so has nothing to benchmark on.
   dummy:

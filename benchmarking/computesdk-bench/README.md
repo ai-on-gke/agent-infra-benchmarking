@@ -1,6 +1,6 @@
-# ComputeSDK Benchmarks (burst_TTI, DAX & Scale)
+# ComputeSDK Benchmarks (burst_TTI, DAX, Scale & Tier 1 Stealth)
 
-This suite integrates the `burst_TTI`, `DAX`, and `Scale` benchmarks from ComputeSDK into the scenario-runner infrastructure.
+This suite integrates the `burst_TTI`, `DAX`, `Scale`, and Tier 1 Stealth sandbox benchmarks from upstream ComputeSDK into the scenario-runner infrastructure.
 
 ---
 
@@ -32,6 +32,15 @@ Measures simultaneous mass creation, peak concurrent residency, liveness under l
 - Re-runs `node -v` as a post-pause liveness check to distinguish `success` from `partial` (died mid-hold), then destroys all survivors in a coordinated wave.
 - Records allocate/readiness/TTI latency distributions, status histograms, submission-order segments, 1 Hz concurrency timeline, and coordinator process metrics.
 
+### Tier 1 Stealth Sandbox Benchmarks (`benchmarks/stealth/sandbox/`)
+All Tier 1 stealth suites use the standard `create` → `runCommand` → `destroy` provider surface and are wrapped in `image/substrate/`:
+- **Burst Survival** (`burst-survival` / `sandbox-burst-survival.bench.ts`): creates a burst of sandboxes (`burst-count`, default 5), holds them idle (`idle-ms`, default 60s), verifies liveness on all survivors, and destroys them.
+- **Rootfs** (`rootfs` / `rootfs.bench.ts`): measures root disk sequential write/read throughput (256 MiB), 100×64 KiB small-file ops, and POSIX capability probes (`append`, `rename`, `symlink`, `chmod`, `flock`).
+- **Filesystem I/O** (`fs-io` / `sandbox-fs-io.bench.ts`): runs an in-sandbox `node:sqlite` benchmark across `default` (WAL), `fsync` (`synchronous=FULL`), and `large` (50k-row) phases.
+- **OS Capabilities** (`os-capabilities` / `os-capabilities.bench.ts`): runs `docker-preflight.sh` to probe namespaces, cgroups, devices, overlayfs, sysctls, Linux capabilities, syscalls, and egress reachability.
+- **CPU Burst** (`cpu-burst` / `sandbox-cpu-burst.bench.ts`): over-tasks a 1 vCPU / 2 GiB sandbox with worker threads to measure CPU delivery and burst headroom.
+- **Burst TTI 1k** (`burst-tti-1k` / `sandbox-burst-tti-1k.bench.ts`): launches 1,000 sandboxes in one concurrent wave, runs `node -v`, holds the full fleet for 60s, checks liveness across all boxes, and tears them down.
+
 ---
 
 ## 2. Running Scenarios
@@ -46,6 +55,12 @@ Measures simultaneous mass creation, peak concurrent residency, liveness under l
 ./benchmarking/tools/run --dev-infra computesdk-dev --scenario scale-1000
 ./benchmarking/tools/run --dev-infra computesdk-dev --scenario scale-10000
 ./benchmarking/tools/run --dev-infra computesdk-dev --scenario scale-100000
+./benchmarking/tools/run --dev-infra computesdk-dev --scenario burst-survival
+./benchmarking/tools/run --dev-infra computesdk-dev --scenario rootfs
+./benchmarking/tools/run --dev-infra computesdk-dev --scenario fs-io
+./benchmarking/tools/run --dev-infra computesdk-dev --scenario os-capabilities
+./benchmarking/tools/run --dev-infra computesdk-dev --scenario cpu-burst
+./benchmarking/tools/run --dev-infra computesdk-dev --scenario burst-tti-1k
 ```
 
 ---

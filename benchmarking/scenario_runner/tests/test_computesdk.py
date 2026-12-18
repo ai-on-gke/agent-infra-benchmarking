@@ -212,6 +212,81 @@ class CheckCase(unittest.TestCase):
         self.assertEqual(env["LIFECYCLE_PAUSE_MS"], "10000")
         self.assertEqual(container["resources"]["limits"], {"cpu": "8", "memory": "16Gi"})
 
+    def test_tier1_stealth_defaults(self):
+        expected = {
+            "burst-survival": (3, 1, "2", "2Gi"),
+            "rootfs": (2, 1, "2", "2Gi"),
+            "fs-io": (3, 1, "2", "2Gi"),
+            "os-capabilities": (3, 1, "2", "2Gi"),
+            "cpu-burst": (5, 1, "1", "2Gi"),
+            "burst-tti-1k": (1, 1, "100m", "256Mi"),
+        }
+        for bench, (iters, conc, cpu, mem) in expected.items():
+            raw = {
+                "type": "computesdk",
+                "computesdk": {
+                    "benchmark": bench,
+                    "provider": "substrate",
+                    "install": {"substrate": {"sandbox-class": "gvisor"}},
+                },
+            }
+            case = computesdk.check_case(f"test-{bench}", raw)
+            opts = case["computesdk"]
+            self.assertEqual(opts["benchmark"], bench)
+            self.assertEqual(opts["iterations"], iters)
+            self.assertEqual(opts["concurrency"], conc)
+            self.assertEqual(opts["actor-cpu"], cpu)
+            self.assertEqual(opts["actor-memory"], mem)
+
+    def test_burst_count_and_idle_ms_validation(self):
+        valid = computesdk.check_case(
+            "burst-custom",
+            self.valid_case(benchmark="burst-survival", iterations=2, concurrency=1, **{"burst-count": 8, "idle-ms": 0}),
+        )
+        self.assertEqual(valid["computesdk"]["burst-count"], 8)
+        self.assertEqual(valid["computesdk"]["idle-ms"], 0)
+
+        with self.assertRaisesRegex(ValueError, "burst-count.*only valid"):
+            computesdk.check_case("bad-burst-count", self.valid_case(benchmark="rootfs", **{"burst-count": 5}))
+
+        with self.assertRaisesRegex(ValueError, "idle-ms.*only valid"):
+            computesdk.check_case("bad-idle-ms", self.valid_case(benchmark="dax", **{"idle-ms": 1000}))
+
+        with self.assertRaisesRegex(ValueError, "burst-count.*whole number >= 1"):
+            computesdk.check_case("zero-burst", self.valid_case(benchmark="burst-survival", **{"burst-count": 0}))
+
+        with self.assertRaisesRegex(ValueError, "idle-ms.*whole number >= 0"):
+            computesdk.check_case("neg-idle", self.valid_case(benchmark="burst-tti-1k", **{"idle-ms": -5}))
+
+    def test_with_extra_env_appends_burst_vars(self):
+        values = {
+            "RUNNER_IMAGE": "example/runner:latest",
+            "BENCHMARK_RUNNER_KSA": "runner-ksa",
+            "BENCHMARK_NAME": "burst-survival",
+            "BENCHMARK_PROVIDER": "substrate",
+            "BENCHMARK_ITERATIONS": "3",
+            "BENCHMARK_CONCURRENCY": "1",
+            "LIFECYCLE_PAUSE_MS": "0",
+            "SUBSTRATE_ATESPACE": "ate-env",
+            "SUBSTRATE_TEMPLATE": "computesdk-template",
+            "SUBSTRATE_ENV_API_ADDR": "ate-env-api.ate-env.svc.cluster.local:7777",
+            "BENCHMARK_RUN_ID": "20261217t000000z-abc123",
+            "BENCHMARK_RECORD_NAME": "burst-survival",
+            "BENCHMARK_CASE": "burst-survival",
+            "BENCHMARK_REPEAT": "1",
+            "BENCHMARK_RUN_INFO": "e30=",
+            "BENCHMARK_REPORT_BUCKET": "my-bucket",
+            "BENCHMARK_REPORT_PREFIX": "reports",
+            "BENCHMARK_REPORT_FOLDER": "burst-survival/substrate-burst-survival",
+        }
+        rendered = Template(computesdk.MANIFEST.read_text()).substitute(values)
+        rendered = computesdk.with_extra_env(rendered, {"BURST_COUNT": "5", "IDLE_MS": "60000"})
+        docs = list(yaml.safe_load_all(rendered))
+        job = next(d for d in docs if d["kind"] == "Job")
+        env = {e["name"]: e.get("value") for e in job["spec"]["template"]["spec"]["containers"][0]["env"]}
+        self.assertEqual(env["BURST_COUNT"], "5")
+        self.assertEqual(env["IDLE_MS"], "60000")
+
 
 class RunComputesdk(unittest.TestCase):
     @classmethod
@@ -312,6 +387,195 @@ class RunComputesdk(unittest.TestCase):
             cluster_cfg = computesdk.cluster_config(name, checked)
             self.assertEqual(cluster_cfg.sandboxed_nodes, expected_nodes)
             self.assertEqual(cluster_cfg.sandboxed_machine_type, expected_machine)
+
+    def test_tier1_stealth_plans(self):
+        cases = (
+            ("burst-survival", "substrate/burst-survival.bench.ts", "/app/results/sandbox_burst_survival/latest.json"),
+            ("rootfs", "substrate/rootfs.bench.ts", "/app/results/sandbox_rootfs/latest.json"),
+            ("fs-io", "substrate/fs-io.bench.ts", "/app/results/sandbox_fs_io/latest.json"),
+            ("os-capabilities", "substrate/os-capabilities.bench.ts", "/app/results/os_capabilities/latest.json"),
+            ("cpu-burst", "substrate/cpu-burst.bench.ts", "/app/results/sandbox_cpu_burst/latest.json"),
+            ("burst-tti-1k", "substrate/burst-tti-1k.bench.ts", "/app/results/sandbox_burst_tti_1k/latest.json"),
+        )
+        for bench, expected_file, expected_result in cases:
+            base_env = {"BURST_COUNT": "10", "IDLE_MS": "5000"} if "burst" in bench else {}
+            cmd, env, svg_cmd, result_src, svg_src, extra_info = self.mod.build_benchmark_plan(
+                bench, "substrate", "3", "1", base_env, app_dir=Path("/app")
+            )
+            self.assertEqual(cmd[:5], ["pnpm", "exec", "tsx", "packages/benchsdk-runner/dist/bin.js", "run"])
+            self.assertEqual(cmd[5], expected_file)
+            self.assertIn("--dry-run", cmd)
+            self.assertIsNone(svg_cmd)
+            self.assertIsNone(svg_src)
+            self.assertEqual(result_src, Path(expected_result))
+            self.assertEqual(extra_info["benchmark_name"], bench)
+            if bench == "burst-tti-1k":
+                self.assertEqual(env["NODE_OPTIONS"], "--no-warnings --max-old-space-size=12288")
+                self.assertEqual(env["SUBSTRATE_SKIP_EGRESS_POLICY"], "1")
+                self.assertEqual(env["SUBSTRATE_READY_TIMEOUT_MS"], "240000")
+            if "burst" in bench:
+                self.assertEqual(extra_info["burst_count"], "10")
+                self.assertEqual(extra_info["idle_ms"], "5000")
+
+    def test_generate_stats_csv_for_tier1_stealth(self):
+        samples = {
+            "burst-survival": (
+                {
+                    "results": [{
+                        "provider": "substrate",
+                        "compositeScore": 98.5,
+                        "successRate": 1.0,
+                        "summary": {
+                            "alivePct": {"median": 100},
+                            "ttiMedianMs": {"median": 450},
+                            "ttiMaxMs": {"median": 620},
+                            "burstCreateWallClockMs": {"median": 630},
+                            "livenessMs": {"median": 120},
+                            "destroyMs": {"median": 80},
+                        },
+                    }]
+                },
+                [{"provider": "substrate", "composite_score": "98.5", "alive_pct_median": "100", "tti_median_ms": "450"}],
+            ),
+            "rootfs": (
+                {
+                    "results": [{
+                        "provider": "substrate",
+                        "compositeScore": 84.2,
+                        "successRate": 1.0,
+                        "summary": {
+                            "createMs": {"median": 410},
+                            "seqWriteMBps": {"median": 320.5},
+                            "seqReadMBps": {"median": 910.0},
+                            "smallFileOpsPerSec": {"median": 215.4},
+                            "destroyMs": {"median": 55},
+                        },
+                    }]
+                },
+                [{"provider": "substrate", "seq_write_mbps_median": "320.5", "seq_read_mbps_median": "910.0"}],
+            ),
+            "fs-io": (
+                {
+                    "results": [
+                        {
+                            "provider": "substrate",
+                            "mode": "default",
+                            "compositeScore": 77.1,
+                            "successRate": 1.0,
+                            "summary": {
+                                "totalMs": {"median": 1200, "p95": 1300, "p99": 1350},
+                                "concurrentReadsQps": {"median": 4200},
+                            },
+                        },
+                        {
+                            "provider": "substrate",
+                            "mode": "fsync",
+                            "compositeScore": 61.4,
+                            "successRate": 1.0,
+                            "summary": {
+                                "totalMs": {"median": 3100, "p95": 3300, "p99": 3400},
+                                "concurrentReadsQps": {"median": 3900},
+                            },
+                        },
+                    ]
+                },
+                [
+                    {"provider": "substrate", "mode": "default", "total_ms_median": "1200", "concurrent_reads_qps_median": "4200"},
+                    {"provider": "substrate", "mode": "fsync", "total_ms_median": "3100", "concurrent_reads_qps_median": "3900"},
+                ],
+            ),
+            "os-capabilities": (
+                {
+                    "results": [{
+                        "provider": "substrate",
+                        "compositeScore": 68.5,
+                        "successRate": 1.0,
+                        "summary": {
+                            "capabilityScore": {"median": 68.5},
+                            "passCount": {"median": 18},
+                            "warnCount": {"median": 3},
+                            "failCount": {"median": 7},
+                            "preflightMs": {"median": 2400},
+                        },
+                        "meta": {"dockerdReady": False},
+                    }]
+                },
+                [{"provider": "substrate", "capability_score_median": "68.5", "dockerd_ready": "False", "pass_count_median": "18"}],
+            ),
+            "cpu-burst": (
+                {
+                    "results": [{
+                        "provider": "substrate",
+                        "compositeScore": 60.0,
+                        "successRate": 1.0,
+                        "summary": {"burstHeadroom": {"median": 1.02, "p95": 1.05}},
+                        "meta": {"effectiveCores": 1.02, "burstDetected": False},
+                    }]
+                },
+                [{"provider": "substrate", "burst_headroom_median": "1.02", "effective_cores": "1.02", "burst_detected": "False"}],
+            ),
+            "burst-tti-1k": (
+                {
+                    "results": [{
+                        "provider": "substrate",
+                        "compositeScore": 95.4,
+                        "successRate": 1.0,
+                        "summary": {
+                            "readyPct": {"median": 99.8},
+                            "alivePct": {"median": 99.8},
+                            "ttiMedianMs": {"median": 1400},
+                            "ttiP95Ms": {"median": 3200},
+                            "ttiP99Ms": {"median": 4900},
+                            "ttiMaxMs": {"median": 6100},
+                            "burstCreateWallClockMs": {"median": 6500},
+                            "livenessMs": {"median": 950},
+                            "destroyMs": {"median": 4200},
+                        },
+                    }]
+                },
+                [{"provider": "substrate", "ready_pct_median": "99.8", "alive_pct_median": "99.8", "tti_p99_ms": "4900"}],
+            ),
+        }
+
+        for bench, (payload, expected_rows) in samples.items():
+            with tempfile.TemporaryDirectory() as tmp:
+                src = Path(tmp) / "results.json"
+                out = Path(tmp) / "computesdk_stats.csv"
+                src.write_text(json.dumps(payload))
+                self.mod.generate_stats_csv(bench, src, out)
+                with out.open() as f:
+                    rows = list(csv.DictReader(f))
+            self.assertEqual(len(rows), len(expected_rows), bench)
+            for row, expected in zip(rows, expected_rows):
+                for key, val in expected.items():
+                    self.assertEqual(row[key], val, f"{bench}.{key}")
+
+    def test_shipped_tier1_stealth_scenarios_load(self):
+        from scenario_runner.scenarios.file import SCENARIOS_FILE, load_scenarios
+
+        scenarios = load_scenarios(SCENARIOS_FILE)
+        expected = {
+            "burst-survival": ("burst-survival", 3, 1, "2", "2Gi", 1, 1),
+            "rootfs": ("rootfs", 2, 1, "2", "2Gi", 1, 1),
+            "fs-io": ("fs-io", 3, 1, "2", "2Gi", 1, 1),
+            "os-capabilities": ("os-capabilities", 3, 1, "2", "2Gi", 1, 1),
+            "cpu-burst": ("cpu-burst", 5, 1, "1", "2Gi", 1, 1),
+            "burst-tti-1k": ("burst-tti-1k", 1, 1, "100m", "256Mi", 10, 0),
+        }
+        for name, (bench, iters, conc, cpu, mem, nodes, warmups) in expected.items():
+            self.assertIn(name, scenarios.cases)
+            checked = computesdk.check_case(name, scenarios.cases[name])
+            self.assertEqual(checked["repeats"]["warmups"], warmups)
+            opts = checked["computesdk"]
+            self.assertEqual(opts["benchmark"], bench)
+            self.assertEqual(opts["provider"], "substrate")
+            self.assertEqual(opts["iterations"], iters)
+            self.assertEqual(opts["concurrency"], conc)
+            self.assertEqual(opts["actor-cpu"], cpu)
+            self.assertEqual(opts["actor-memory"], mem)
+            cluster_cfg = computesdk.cluster_config(name, checked)
+            self.assertEqual(cluster_cfg.sandboxed_nodes, nodes)
+            self.assertEqual(cluster_cfg.sandboxed_machine_type, "c3-standard-22")
 
 
 class RenderApiAndAccessPolicy(unittest.TestCase):

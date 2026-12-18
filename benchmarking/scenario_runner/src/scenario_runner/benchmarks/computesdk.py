@@ -64,6 +64,8 @@ KEYS = {
     "iterations",
     "concurrency",
     "pause-ms",
+    "burst-count",
+    "idle-ms",
     "actor-memory",
     "actor-cpu",
     "actor-durable-dirs",
@@ -71,7 +73,42 @@ KEYS = {
 }
 IMAGE_FILES = [images.COMPUTESDK_BENCH_IMAGES]
 
-BENCHMARKS = ("burst-tti", "burst_tti", "dax", "scale")
+TIER1_STEALTH_BENCHMARKS = (
+    "burst-survival",
+    "rootfs",
+    "fs-io",
+    "os-capabilities",
+    "cpu-burst",
+    "burst-tti-1k",
+)
+BENCHMARKS = ("burst-tti", "burst_tti", "dax", "scale", *TIER1_STEALTH_BENCHMARKS)
+BURST_CONFIG_BENCHMARKS = ("burst-survival", "burst-tti-1k")
+HIGH_CONCURRENCY_BENCHMARKS = ("scale", "burst-tti-1k")
+DEFAULT_ITERATIONS = {
+    "burst-tti": 5,
+    "dax": 1,
+    "burst-survival": 3,
+    "rootfs": 2,
+    "fs-io": 3,
+    "os-capabilities": 3,
+    "cpu-burst": 5,
+    "burst-tti-1k": 1,
+}
+DEFAULT_CONCURRENCY = {
+    "burst-tti": 3,
+    "scale": 10,
+}
+DEFAULT_ACTOR_MEMORY = {
+    "dax": "16Gi",
+    "scale": "256Mi",
+    "burst-tti-1k": "256Mi",
+}
+DEFAULT_ACTOR_CPU = {
+    "dax": "4",
+    "scale": "100m",
+    "burst-tti-1k": "100m",
+    "cpu-burst": "1",
+}
 PROVIDERS = ("substrate", "e2b", "modal", "daytona")
 PROVIDER_KEYS = {
     "e2b": ("E2B_API_KEY",),
@@ -136,7 +173,7 @@ def check_case(name: str, case: dict, deploy_workloads: bool = True) -> dict:
         raise ValueError(f"case {name}'s `{TYPE}.provider` must be one of {', '.join(PROVIDERS)}, got {provider!r}")
 
     if normalized_bench == "scale":
-        concurrency = options.get("concurrency", 10)
+        concurrency = options.get("concurrency", DEFAULT_CONCURRENCY["scale"])
         if not whole(concurrency, 1):
             raise ValueError(f"case {name}'s `{TYPE}.concurrency` must be a whole number >= 1")
         iterations = options.get("iterations", concurrency)
@@ -148,11 +185,11 @@ def check_case(name: str, case: dict, deploy_workloads: bool = True) -> dict:
                 f"so `iterations` ({iterations}) must equal `concurrency` ({concurrency})"
             )
     else:
-        iterations = options.get("iterations", 5 if "tti" in normalized_bench else 1)
+        iterations = options.get("iterations", DEFAULT_ITERATIONS.get(normalized_bench, 1))
         if not whole(iterations, 1):
             raise ValueError(f"case {name}'s `{TYPE}.iterations` must be a whole number >= 1")
 
-        concurrency = options.get("concurrency", 3 if "tti" in normalized_bench else 1)
+        concurrency = options.get("concurrency", DEFAULT_CONCURRENCY.get(normalized_bench, 1))
         if not whole(concurrency, 1):
             raise ValueError(f"case {name}'s `{TYPE}.concurrency` must be a whole number >= 1")
 
@@ -162,6 +199,22 @@ def check_case(name: str, case: dict, deploy_workloads: bool = True) -> dict:
     if not whole(pause_ms, 0):
         raise ValueError(f"case {name}'s `{TYPE}.pause-ms` must be a whole number >= 0")
 
+    if "burst-count" in options:
+        if normalized_bench not in BURST_CONFIG_BENCHMARKS:
+            raise ValueError(
+                f"case {name}'s `{TYPE}.burst-count` is only valid for {', '.join(BURST_CONFIG_BENCHMARKS)}"
+            )
+        if not whole(options["burst-count"], 1):
+            raise ValueError(f"case {name}'s `{TYPE}.burst-count` must be a whole number >= 1")
+
+    if "idle-ms" in options:
+        if normalized_bench not in BURST_CONFIG_BENCHMARKS:
+            raise ValueError(
+                f"case {name}'s `{TYPE}.idle-ms` is only valid for {', '.join(BURST_CONFIG_BENCHMARKS)}"
+            )
+        if not whole(options["idle-ms"], 0):
+            raise ValueError(f"case {name}'s `{TYPE}.idle-ms` must be a whole number >= 0")
+
     if provider == "substrate" and control_plane(case) != SUBSTRATE:
         raise ValueError(f"case {name}'s substrate provider needs `{TYPE}.{INSTALL}.{SUBSTRATE}.{SANDBOX_CLASS}`")
 
@@ -169,8 +222,8 @@ def check_case(name: str, case: dict, deploy_workloads: bool = True) -> dict:
     if not isinstance(durable_dirs, list) or not all(isinstance(d, str) and d.startswith("/") for d in durable_dirs):
         raise ValueError(f"case {name}'s `{TYPE}.actor-durable-dirs` must be a list of absolute paths")
 
-    default_memory = {"dax": "16Gi", "scale": "256Mi"}.get(normalized_bench, "2Gi")
-    default_cpu = {"dax": "4", "scale": "100m"}.get(normalized_bench, "2")
+    default_memory = DEFAULT_ACTOR_MEMORY.get(normalized_bench, "2Gi")
+    default_cpu = DEFAULT_ACTOR_CPU.get(normalized_bench, "2")
 
     cluster_config(name, case)
     return {
@@ -366,6 +419,21 @@ def with_api_access(manifest: str) -> str:
                 },
             ]
         )
+    return yaml.safe_dump_all(docs, sort_keys=False)
+
+
+def with_extra_env(manifest: str, extra_env: dict[str, str]) -> str:
+    """Appends optional benchmark-specific environment variables to the runner Job."""
+    if not extra_env:
+        return manifest
+    docs = [doc for doc in yaml.safe_load_all(manifest) if doc]
+    for doc in docs:
+        if doc["kind"] != "Job":
+            continue
+        container = doc["spec"]["template"]["spec"]["containers"][0]
+        env_list = container.setdefault("env", [])
+        for key, value in extra_env.items():
+            env_list.append({"name": key, "value": value})
     return yaml.safe_dump_all(docs, sort_keys=False)
 
 
@@ -581,23 +649,32 @@ def run(
     log(f"computesdk: deleting previous {JOB}")
     stream(cluster.kubectl("delete", "job", JOB, "--ignore-not-found", "--cascade=foreground", "--wait", namespace=NAMESPACE))
 
+    extra_env: dict[str, str] = {}
+    if "burst-count" in options:
+        extra_env["BURST_COUNT"] = str(options["burst-count"])
+    if "idle-ms" in options:
+        extra_env["IDLE_MS"] = str(options["idle-ms"])
+
     pause_note = f", pause_ms: {options['pause-ms']}" if benchmark == "scale" else ""
+    burst_note = "".join(f", {k.lower()}: {v}" for k, v in extra_env.items())
     log(
         f"computesdk: running {name} ({benchmark}) on {provider} (run {run_id}):\n"
         f"  runner: {runner_image}\n"
-        f"  iterations: {options['iterations']}, concurrency: {options['concurrency']}{pause_note}\n"
+        f"  iterations: {options['iterations']}, concurrency: {options['concurrency']}{pause_note}{burst_note}\n"
         f"  reports: gs://{bucket}/{report_prefix}/{run_id}/{folder}/"
     )
     job_manifest = Template(MANIFEST.read_text()).substitute(values)
     if on_substrate:
         job_manifest = with_api_access(job_manifest)
-    if benchmark == "scale":
+    if extra_env:
+        job_manifest = with_extra_env(job_manifest, extra_env)
+    if benchmark in HIGH_CONCURRENCY_BENCHMARKS:
         job_manifest = with_scale_resources(job_manifest)
     started = f"{datetime.now(timezone.utc):%Y-%m-%dT%H:%M:%SZ}"
     stream(cluster.kubectl("apply", "-f", "-"), input=job_manifest)
 
     still_running = False
-    wait_timeout = SCALE_WAIT_TIMEOUT_SECS if benchmark == "scale" else WAIT_TIMEOUT_SECS
+    wait_timeout = SCALE_WAIT_TIMEOUT_SECS if benchmark in HIGH_CONCURRENCY_BENCHMARKS else WAIT_TIMEOUT_SECS
     try:
         wait_started(cluster)
         with jobs.follow_logs(cluster, JOB, NAMESPACE) as stop_logs:
