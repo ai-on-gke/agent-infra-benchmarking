@@ -36,13 +36,21 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-          submodules: true
           sparse-checkout: |
             benchmarking
             dependency-repos
             automation-infra
           # Otherwise the token ends up in the image's .git/config.
           persist-credentials: false
+      # Every submodule this token can read. A private one stays empty, and
+      # build-images and the runs leave out the images built from it.
+      - name: Submodules
+        env:
+          GIT_TERMINAL_PROMPT: "0"
+        run: |
+          for path in $(git config --file .gitmodules --get-regexp '\.path$' | cut -d' ' -f2); do
+            git submodule update --init "$path" || echo "::warning::cannot check out $path, so its images are left out"
+          done
       - name: Deployment
         id: deployment
         env:
@@ -110,12 +118,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-          submodules: true
           sparse-checkout: |
             benchmarking
             dependency-repos
             automation-infra
           persist-credentials: false
+      # As runner-image's.
+      - name: Submodules
+        env:
+          GIT_TERMINAL_PROMPT: "0"
+        run: |
+          for path in $(git config --file .gitmodules --get-regexp '\.path$' | cut -d' ' -f2); do
+            git submodule update --init "$path" || echo "::warning::cannot check out $path, so its images are left out"
+          done
       - name: Deployment
         id: deployment
         env:

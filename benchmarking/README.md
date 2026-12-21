@@ -525,17 +525,6 @@ uv run benchmarking/workloads/images/glutton/modal_image.py
 The run still applies a cluster for each case, which only hosts the locust
 master and the worker.
 
-### Comparing sandbox providers' costs
-
-The `sandbox-benchmark` case measures substrate's, E2B's, Modal's and
-Daytona's suspend and resume overheads and writes a monthly cost sheet next to
-Anthropic Managed Agents and OpenAI. It needs the providers' API keys; see
-[sandbox-benchmark.md](sandbox-benchmark/sandbox-benchmark.md):
-
-```bash
-./benchmarking/tools/run --dev-infra cost-dev --scenario sandbox-benchmark
-```
-
 ## Reading the results
 
 The committed example is run

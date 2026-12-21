@@ -104,6 +104,10 @@ def main() -> None:
     missing = builder.missing_requirements(args.images)
     if missing:
         fail(f"building {', '.join(args.images)} requires {', '.join(missing)}")
+    if "benchmark" in args.images:
+        for image in images.read_images(*images.IMAGE_FILES):
+            if submodules := ", ".join(images.missing_submodules(image)):
+                log(f"build-images: benchmark: leaving out {image.name}, as {submodules} is not checked out", "WARNING")
     try:
         if "substrate" in args.images:
             substrate.check_pinned()

@@ -1,8 +1,8 @@
-FROM node:26.10.0-slim@sha256:ec7758ee051e457b468b32bde57b0879010b325bb9862718e9615225ce4aaae1
+FROM node:26.15.0-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818
 
 # The Debian snapshot the base image was built from (its debian.sources names
 # it), so the packages below are the same on every build.
-ARG DEBIAN_SNAPSHOT=20260918T000000Z
+ARG DEBIAN_SNAPSHOT=20261123T000000Z
 RUN sed -i \
       -e "s|^URIs: http://deb.debian.org/debian\$|URIs: http://snapshot.debian.org/archive/debian/${DEBIAN_SNAPSHOT}|" \
       -e "s|^URIs: http://deb.debian.org/debian-security\$|URIs: http://snapshot.debian.org/archive/debian-security/${DEBIAN_SNAPSHOT}|" \

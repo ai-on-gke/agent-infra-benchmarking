@@ -65,6 +65,8 @@ SNAPSHOT_PREFIX = "snapshots"
 # Where in the cluster's bucket its assets are mirrored to, clear of the
 # snapshot locations the object-store plugin refuses assets under.
 ASSET_MIRROR_PREFIX = "sandbox-assets"
+PODCERT_NAMESPACE = "podcertificate-controller-system"
+PODCERT_DEPLOYMENT = "podcertificate-controller"
 
 
 class SubstrateError(RuntimeError):
@@ -205,8 +207,11 @@ def install_once(cluster: Cluster, microvm: bool) -> None:
     cluster.get_credentials()
     env = install_env(cluster)
     log(f"substrate: installing on cluster {cluster.name}")
-    # The benchmark's pods call ateapi and atenet-router as this identity.
-    runner = f"spiffe://cluster.local/ns/{RUNNER_NAMESPACE}/sa/{cluster.runner_ksa}"
+    # The benchmark's pods and ate-env-api call ateapi and atenet-router as these identities.
+    runner = (
+        f"spiffe://cluster.local/ns/{RUNNER_NAMESPACE}/sa/{cluster.runner_ksa},"
+        f"spiffe://cluster.local/ns/ate-env/sa/ate-env-api"
+    )
     ate_setup = [
         "deploy",
         "ate-system",
@@ -216,12 +221,40 @@ def install_once(cluster: Cluster, microvm: bool) -> None:
         # Egress credential injection is off: no workload needs the bundled
         # provider, and the installer requires a choice either way.
         '--credential-provider={"enabled":false}',
-        f"--ingress-allowed-spiffe-ids={runner}",
+        # ate-env-api's pod identity, as env's README asks for.
+        f"--ingress-allowed-spiffe-ids={runner},spiffe://cluster.local/ns/ate-system/sa/atenet-client,spiffe://cluster.local/ns/ate-env/sa/default",
         # kubectl-ate's own, which the runner deploys the templates with.
         f"--ateapi-authz-bootstrap-owners=system:serviceaccount:ate-system:ate-client,{runner}",
     ]
     stream(ATE_SETUP + ate_setup, env=env, cwd=SUBSTRATE_DIR)
     mirror_gvisor_assets(cluster)
+
+
+def tune_podcert(cluster: Cluster, settings: dict) -> None:
+    """Sets the podcertificate-controller's workers per signer and client-go
+    rate limits to a case's install.substrate.podcert, those it gives, on top
+    of what the install laid down. It stays so for later cases on the
+    cluster."""
+    if not settings:
+        return
+    cluster.get_credentials()
+    get = cluster.kubectl("get", "deployment", PODCERT_DEPLOYMENT, "-o=json", namespace=PODCERT_NAMESPACE)
+    container = json.loads(output(get))["spec"]["template"]["spec"]["containers"][0]
+    flags = {key: value for key, value in settings.items() if key != "workers-per-signer"}
+    args = [arg for arg in container["args"] if arg.split("=", 1)[0].removeprefix("--") not in flags]
+    args += [f"--{key}={value}" for key, value in flags.items()]
+    env = container.get("env") or []
+    if "workers-per-signer" in settings:
+        env = [var for var in env if var["name"] != "WORKERS_PER_SIGNER"]
+        env.append({"name": "WORKERS_PER_SIGNER", "value": str(settings["workers-per-signer"])})
+    patch = [
+        {"op": "replace", "path": "/spec/template/spec/containers/0/args", "value": args},
+        {"op": "replace", "path": "/spec/template/spec/containers/0/env", "value": env},
+    ]
+    log(f"substrate: setting podcertificate-controller to {settings}")
+    deployment = f"deployment/{PODCERT_DEPLOYMENT}"
+    stream(cluster.kubectl("patch", deployment, "--type=json", f"--patch={json.dumps(patch)}", namespace=PODCERT_NAMESPACE))
+    stream(cluster.kubectl("rollout", "status", deployment, "--timeout=300s", namespace=PODCERT_NAMESPACE))
 
 
 def install_microvm_once(cluster: Cluster) -> None:

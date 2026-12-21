@@ -1,0 +1,48 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: ${JOB_NAME}
+  namespace: ${NAMESPACE}
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: ${ACTIVE_DEADLINE_SECS}
+  template:
+    metadata:
+      labels:
+        app: ${JOB_NAME}
+        benchmark-runner: "true"
+    spec:
+      restartPolicy: Never
+      serviceAccountName: ${RUNNER_KSA}
+      tolerations:
+      - key: "benchmarking-worker"
+        operator: "Exists"
+      containers:
+      - name: loader
+        image: ${LOADER_IMAGE}
+        args: ${LOADER_ARGS}
+        env:
+        - name: SUBSTRATE_ENV_AUTH_TOKEN
+          value: "${SUBSTRATE_ENV_AUTH_TOKEN}"
+        - name: BENCHMARK_REPORT_BUCKET
+          value: "${BENCHMARK_REPORT_BUCKET}"
+        - name: BENCHMARK_REPORT_PREFIX
+          value: "${BENCHMARK_REPORT_PREFIX}"
+        - name: BENCHMARK_RUN_ID
+          value: "${BENCHMARK_RUN_ID}"
+        - name: BENCHMARK_REPORT_FOLDER
+          value: "${BENCHMARK_REPORT_FOLDER}"
+        - name: WORK_DIR
+          value: "/work"
+        volumeMounts:
+        - name: work
+          mountPath: /work
+      volumes:
+      - name: work
+        emptyDir: {}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: ${RUNNER_KSA}
+  namespace: ${NAMESPACE}

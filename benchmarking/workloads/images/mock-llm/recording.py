@@ -60,6 +60,9 @@ VOLATILE_TEXT = [
     re.compile(r"^Today's date is \d{4}-\d{2}-\d{2}\.$", re.MULTILINE),
     re.compile(r"^ *- OS Version: .*$", re.MULTILINE),
 ]
+# The message openclaw 2026.11.7 and later sends after each prompt, with the
+# day it runs and its running sessions.
+OPENCLAW_RUNTIME_CONTEXT = re.compile(r"OpenClaw runtime context:\n.*\nEnd OpenClaw runtime context\.", re.DOTALL)
 
 
 def stable_text(text):
@@ -123,10 +126,11 @@ def ends_turn(req, api, path):
 
 def conversation(req, api, path=None):
     """The parts of a call that are the same in every run of a recorded
-    session. It leaves out metadata, tool results and VOLATILE_TEXT, which
-    carry dates, hosts, paths and commit hashes, and masks UUIDs such as the
-    nonce. The system prompt is left out too, except from Claude Code's calls
-    that offer no tools, which it tells apart."""
+    session. It leaves out metadata, tool results, VOLATILE_TEXT and
+    openclaw's runtime context messages, which carry dates, hosts, paths and
+    commit hashes, and masks UUIDs such as the nonce. The system prompt is
+    left out too, except from Claude Code's calls that offer no tools, which
+    it tells apart."""
     messages = []
     for message in call_messages(req, api):
         role, content, blocks = message.get("role"), message.get("content"), []
@@ -146,6 +150,8 @@ def conversation(req, api, path=None):
                     blocks.append(["text", text])
         elif api == OPENAI:
             if role in ("system", "developer"):
+                continue
+            if role == "user" and OPENCLAW_RUNTIME_CONTEXT.fullmatch(content_text(content).strip()):
                 continue
             if role == "tool":
                 blocks.append(["tool_result", message.get("tool_call_id")])

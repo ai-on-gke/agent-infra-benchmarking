@@ -25,7 +25,7 @@ import subprocess
 from collections.abc import Sequence
 
 from .. import images
-from ..benchmarks.sandbox_benchmark import ate_env
+from ..benchmarks import ate_env
 from ..control_planes import agent_sandbox, substrate
 from ..log import log
 from ..process import stream
@@ -45,7 +45,7 @@ def missing_requirements(groups: list[str]) -> list[str]:
     missing = [tool for tool in tools if not shutil.which(tool)]
     if "substrate" in groups:
         missing += substrate.missing_submodule()
-    if "env" in groups and not (ate_env.ENV_DIR / "go.mod").is_file():
+    if "env" in groups and not (ate_env.active_env_dir() / "go.mod").is_file():
         missing.append(f"the env submodule in {ate_env.ENV_DIR}")
     if "agent-sandbox" in groups:
         missing += agent_sandbox.missing_submodule()
@@ -184,6 +184,6 @@ def build_env(repo: str, login: bool) -> None:
         # ko login, as ko doesn't push with docker.
         host = repo.split("/", 1)[0]
         ko_login = ["go", "run", KO, "login", host, "--username=oauth2accesstoken", "--password-stdin"]
-        stream(ko_login, cwd=ate_env.ENV_DIR, input=access_token(host))
+        stream(ko_login, cwd=ate_env.active_env_dir(), input=access_token(host))
         LOGGED_IN.add(host)
-    stream(ko_build, env=env, cwd=ate_env.ENV_DIR)
+    stream(ko_build, env=env, cwd=ate_env.active_env_dir())

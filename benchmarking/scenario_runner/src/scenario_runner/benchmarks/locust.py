@@ -173,10 +173,12 @@ def check_case(name: str, case: dict, deploy_workloads: bool) -> dict:
             f" `{TYPE}.worker.provider` one of {', '.join(PROVIDER_KEYS)}"
         )
     master = check_common(name, options)
-    template = worker.get("workload-template") or worker.get("workload-name")
+    template = worker.get("workload-template") or worker.get("workload-name") or worker.get("sweperf-template")
     if deploy_workloads:
         if not template:
-            raise ValueError(f"case {name}'s `{TYPE}.worker` names no `workload-template` or `workload-name` to deploy")
+            raise ValueError(
+                f"case {name}'s `{TYPE}.worker` names no `workload-template`, `workload-name`, or `sweperf-template` to deploy"
+            )
         workloads.check_templates([template])
     workload = worker.get("workload-name") or template
     memory = options.get("actor-memory", workloads.default_actor_memory(workload))
@@ -515,7 +517,11 @@ def run(
     stream(cluster.kubectl(*delete, namespace=NAMESPACE))
 
     options = case[TYPE]
-    template_name = options["worker"].get("workload-template") or options["worker"].get("workload-name")
+    template_name = (
+        options["worker"].get("workload-template")
+        or options["worker"].get("workload-name")
+        or options["worker"].get("sweperf-template")
+    )
     workload = options["worker"].get("workload-name") or template_name
     template = None
     if keys:

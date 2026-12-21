@@ -43,8 +43,7 @@ from typing import Callable, Iterator, NoReturn
 import yaml
 
 from .. import LABEL_RE, LOCAL_DATA_DIR, benchmarks, images, preflight, reports
-from ..benchmarks import noop, sandbox_benchmark
-from ..benchmarks.sandbox_benchmark import ate_env
+from ..benchmarks import ate_env, computesdk, noop
 from ..control_planes import agent_sandbox, substrate
 from ..images import builder
 from ..infra import dev_infra, names, terraform
@@ -57,7 +56,7 @@ from ..reports import summary
 from ..scenarios.bare_metal import BARE_METAL
 from ..scenarios.batches import batch_key, batches, cluster_keys
 from ..scenarios.file import SCENARIOS_FILE, load_scenarios
-from ..scenarios.install import AGENT_SANDBOX, SUBSTRATE, control_plane, sandbox_class
+from ..scenarios.install import AGENT_SANDBOX, SUBSTRATE, control_plane, podcert, sandbox_class
 from ..scenarios.repeats import record_names, run_names, shares_cluster, warmup_names
 from ..scenarios.select import select
 from ..scenarios.variants import grouped
@@ -125,13 +124,6 @@ def parse_args() -> argparse.Namespace:
         help="run every case's sandboxed pool on bare metal, or with --no-bare-metal on VMs, whatever the case or the"
         " scenarios file's `bare-metal.default` says; noops only if they say so themselves. A case on bare metal is"
         " recorded as <case>-metal",
-    )
-    p.add_argument(
-        "--test",
-        action="append",
-        metavar="NAME",
-        help="an ai-sandbox-benchmark test to run, test_ prefix optional, instead of the case's"
-        " `sandbox-benchmark.tests`; repeat it for more. Only for sandbox-benchmark cases",
     )
     p.add_argument(
         "--project-id",
@@ -321,7 +313,6 @@ def selected_cases(args: argparse.Namespace) -> dict[str, dict]:
             scenarios,
             None if args.all else args.scenario,
             args.suite,
-            tests=args.test,
             bare_metal=args.bare_metal,
             placements=args.placements,
         )
@@ -387,11 +378,11 @@ def needed_images(args: argparse.Namespace, cases: dict[str, dict]) -> dict[str,
         needed["substrate"] = substrate.image_refs(args.image_repo)
     if any(control_plane(case) == AGENT_SANDBOX for case in cases.values()):
         needed["agent-sandbox"] = agent_sandbox.image_refs(args.image_repo)
-    # env's images are only read when it is deployed, for the substrate provider.
+    # env's images are only read when it is deployed, for computesdk's substrate provider or swebench ate-env-api.
     if not args.no_deploy_workloads and any(
-        sandbox_benchmark.provider_name(case) == "substrate"
+        (case["type"] == computesdk.TYPE and case[computesdk.TYPE].get("provider") == "substrate")
+        or (case["type"] == "swebench" and (case.get("swebench") or {}).get("access", "ate-env-api") == "ate-env-api")
         for case in cases.values()
-        if case["type"] == sandbox_benchmark.TYPE
     ):
         needed["env"] = ate_env.image_refs(args.image_repo)
     files = list(dict.fromkeys(file for case in cases.values() for file in benchmarks.image_files(case)))
@@ -682,6 +673,7 @@ def run_on_dev_infra(args: argparse.Namespace, cases: dict[str, dict]) -> list[s
         elif control_plane(case) == SUBSTRATE:
             builder.renew_logins()
             record = dev_infra.install_substrate(record, sandbox_class(case) == "microvm")
+            substrate.tune_podcert(cluster, podcert(case))
         run_repeats(
             name,
             case,
@@ -766,6 +758,7 @@ def run_on_own_infra(args: argparse.Namespace, cases: dict[str, dict]) -> list[s
                 elif control_plane(case) == SUBSTRATE:
                     builder.renew_logins()
                     substrate.install(cluster, sandbox_class(case) == "microvm")
+                    substrate.tune_podcert(cluster, podcert(case))
                 yield cluster
             finally:
                 if pulls:

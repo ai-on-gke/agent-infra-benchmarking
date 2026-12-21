@@ -62,7 +62,8 @@ WORKLOADS = {
 }
 
 
-def wait_ready(url, secs=30, server=None):
+# The openclaw actor warms its gateway up for about 30s before it listens.
+def wait_ready(url, secs=120, server=None):
     for _ in range(secs):
         if server and server.poll() is not None:
             sys.exit("mock-llm's server exited")

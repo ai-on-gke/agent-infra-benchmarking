@@ -2,9 +2,13 @@
   "name": "openclaw-workload",
   "private": true,
   "dependencies": {
-    "openclaw": "2026.10.5"
+    "openclaw": "2026.12.11"
   },
   "allowScripts": {
-    "openclaw@2026.9.33": true
+    "openclaw@2026.12.11": true
+  },
+  "overrides": {
+    "npm": "12.2.3",
+    "minimatch": "11.0.13"
   }
 }

@@ -14,7 +14,7 @@ Every number comes from a named case in
 [`benchmarking/scenarios/scenarios.yaml`](benchmarking/scenarios/scenarios.yaml),
 run by the scenario-runner on a cluster it creates for the run and destroys
 afterwards, so a result is reproduced by running its case again. A scheduled
-job runs the main cases every 6 hours and keeps their reports in BigQuery.
+job runs the main cases once a day and keeps their reports in BigQuery.
 
 ## What is measured
 
@@ -61,14 +61,13 @@ The main ones:
 
 | Case | Load | Nodes | Purpose |
 |---|---|---|---|
-| `glutton-substrate-gvisor`, `glutton-substrate-microvm`, `openclaw-substrate-gvisor`, `openclaw-substrate-microvm`, `openclaw-agent-sandbox-gvisor` | 300 users on 300 workers, 4 min after a 1 min warm-up | 30 | The headline comparison; run every 6 hours |
-| `glutton-agent-sandbox-gvisor` | 30 users on 30 workers, the most its pod-per-cycle keeps up with | 30 | Same, on agent-sandbox; run every 6 hours |
+| `glutton-substrate-gvisor`, `glutton-substrate-microvm`, `openclaw-substrate-gvisor`, `openclaw-substrate-microvm`, `openclaw-agent-sandbox-gvisor` | 300 users on 300 workers, 4 min after a 1 min warm-up | 30 | The headline comparison; run once a day |
+| `glutton-agent-sandbox-gvisor` | 30 users on 30 workers, the most its pod-per-cycle keeps up with | 30 | Same, on agent-sandbox; run once a day |
 | `glutton-substrate-gvisor-1node`, `glutton-substrate-microvm-1node` | 90 users on 90 workers, 4 min after a 1 min warm-up | 1 bare-metal | glutton on bare metal, recorded as `<case>-metal`; run daily |
 | `glutton-density`, `openclaw-density` | 100 workers kept at 80 active actors, with 100, 250 or 500 actors sharing them, against a never-suspend baseline | 10 | How many idle actors a node holds, and what sharing costs |
 | `glutton-single`, `glutton-implicit`, `glutton-load`, `glutton-session`, `glutton-concurrent`, `glutton-shared-workers` | 10 users on one node, 5 min | 1 | One feature each: router wake, RAM and disk in the snapshot, five instructions per wake, four at once, workers shared by actors |
-| `claude-code-replay`, `openclaw-replay` | 10 users on one node, 10 min, 20-40 s between turns | 1 | A conversation recorded with a real model, replayed by the mock LLM ([recorder](benchmarking/workloads/recorder/README.md)); `claude-code-replay` run every 6 hours |
+| `claude-code-replay`, `openclaw-replay` | 10 users on one node, 10 min, 20-40 s between turns | 1 | A conversation recorded with a real model, replayed by the mock LLM ([recorder](benchmarking/workloads/recorder/README.md)); `claude-code-replay` run once a day |
 | `glutton-large` | 100 users over four load-generator pods, three repeats | 25 | Scale; run by hand, as it takes most of a region's C2 quota |
-| `sandbox-benchmark` | 10 suspend-resume runs per provider | 1 | substrate against E2B, Modal, Daytona, Anthropic and OpenAI, with a monthly cost sheet |
 | `dummy` | none | 0 | The Terraform path without a cluster, for checking a setup |
 
 The file's comments document every key: the load, the cluster, repeats,
@@ -151,10 +150,10 @@ a run whose images are missing.
 
 | Path | |
 |---|---|
-| [`benchmarking/`](benchmarking/README.md) | The scenario-runner (`scenario_runner/`), the cluster Terraform (`scenarios/infra/`), the cases (`scenarios/scenarios.yaml`), the load generator (`locust/`, Python master and Go boomer worker), the workloads and their images ([`workloads/`](benchmarking/workloads/README.md)), agent-sandbox's manifests (`agent-sandbox/`), and the provider comparison (`sandbox-benchmark/`, see its [doc](benchmarking/sandbox-benchmark/sandbox-benchmark.md)) |
+| [`benchmarking/`](benchmarking/README.md) | The scenario-runner (`scenario_runner/`), the cluster Terraform (`scenarios/infra/`), the cases (`scenarios/scenarios.yaml`), the load generator (`locust/`, Python master and Go boomer worker), the workloads and their images ([`workloads/`](benchmarking/workloads/README.md)), and agent-sandbox's manifests (`agent-sandbox/`) |
 | [`automation-infra/`](automation-infra/README.md) | The Terraform module for a Cloud Run job that runs the scenario-runner on a schedule, its image, the two deployments and the `trigger` and `destroy-leftovers` tools |
 | [`benchmark-charts/`](benchmark-charts/) | Charts drawn from a run's raw CSVs, `pip install ./benchmark-charts` |
-| `dependency-repos/` | Submodules the images are built from: `substrate` and its `env`, `agent-sandbox`, and `ai-sandbox-benchmark` for the provider comparison. Keep them at the pinned commits; the preflight check fails a run whose substrate is not |
+| `dependency-repos/` | Submodules the images are built from: `substrate` and its `env`, and `agent-sandbox`. Keep them at the pinned commits; the preflight check fails a run whose substrate is not |
 | `reports/` | Where a run's reports are downloaded; ignored by git |
 | `.github/workflows/` | `ci.yml` and `publish.yml` |
 

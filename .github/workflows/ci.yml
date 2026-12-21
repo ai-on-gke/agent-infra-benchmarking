@@ -17,9 +17,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # go.mod replaces the substrate module with this submodule.
-          submodules: true
           persist-credentials: false
+      # go.mod replaces the substrate module with this submodule. Only it:
+      # the other submodules include a private repo this token can't read.
+      - name: substrate submodule
+        working-directory: .
+        run: git submodule update --init --depth=1 dependency-repos/substrate
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: benchmarking/locust/go/go.mod
@@ -54,9 +57,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # The run info tests read the ko version substrate pins.
-          submodules: true
           persist-credentials: false
+      # The run info tests read the ko version substrate pins. Only it: the
+      # other submodules include a private repo this token can't read.
+      - name: substrate submodule
+        run: git submodule update --init --depth=1 dependency-repos/substrate
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           # The master image's.
@@ -100,3 +105,72 @@ jobs:
             terraform -chdir="$config" init -backend=false -input=false
             terraform -chdir="$config" validate
           done
+
+  # Builds the images a pull request changes, which publish otherwise only
+  # builds once it is merged, and replays the recorded workloads when their
+  # actor or mock-llm changes. Nothing is pushed.
+  images:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: changed images
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git diff --name-only "$BASE"...HEAD > "$RUNNER_TEMP/changed"
+          PYTHONPATH=benchmarking/scenario_runner/src python3 - "$RUNNER_TEMP/changed" > "$RUNNER_TEMP/images" <<'EOF'
+          import sys
+          from pathlib import PurePath
+          from scenario_runner.images import IMAGE_FILES, ROOT, read_images
+
+          changed = [PurePath(line) for line in open(sys.argv[1]).read().split()]
+          for path in IMAGE_FILES:
+              for image in read_images(path):
+                  sources = [path.relative_to(ROOT), image.context, PurePath(image.dockerfile).parent,
+                             *image.build_contexts.values()]
+                  sources = [PurePath(source) for source in sources]
+                  if any(file == source or source in file.parents for file in changed for source in sources):
+                      print(image.name)
+          EOF
+          cat "$RUNNER_TEMP/images"
+      - name: build
+        run: |
+          PYTHONPATH=benchmarking/scenario_runner/src python3 - "$RUNNER_TEMP/images" <<'EOF'
+          import subprocess
+          import sys
+          from pathlib import PurePath
+          from scenario_runner.images import DEFAULT_PLATFORM, IMAGE_FILES, read_images
+
+          wanted = open(sys.argv[1]).read().split()
+          failed = False
+          for image in read_images(*IMAGE_FILES):
+              if image.name not in wanted:
+                  continue
+              sources = [image.context, *image.build_contexts.values()]
+              submodules = sorted({str(PurePath(*PurePath(s).parts[:2])) for s in sources if s.startswith("dependency-repos/")})
+              # A private submodule, which this token can't read, leaves its images unbuilt.
+              if submodules and subprocess.run(["git", "submodule", "update", "--init", "--depth=1", *submodules]).returncode:
+                  print(f"::warning::{image.name}: cannot check out {', '.join(submodules)}, so not built")
+                  continue
+              print(f"::group::{image.name}", flush=True)
+              built = subprocess.run(["docker", *image.docker_build_args(f"ci/{image.name}", DEFAULT_PLATFORM)])
+              print("::endgroup::", flush=True)
+              if built.returncode:
+                  print(f"::error::{image.name} does not build")
+                  failed = True
+          sys.exit(failed)
+          EOF
+      - name: replay recorded workloads
+        run: |
+          recorder=benchmarking/workloads/recorder/run.sh
+          if grep -qxE 'openclaw-workload|mock-llm' "$RUNNER_TEMP/images"; then
+            "$recorder" openclaw replay openclaw-textkit-fix-all
+            TURNS=2 "$recorder" openclaw
+          fi
+          if grep -qxE 'claude-code-workload|mock-llm' "$RUNNER_TEMP/images"; then
+            "$recorder" claude-code replay claude-code-textkit-fix-all
+          fi

@@ -19,6 +19,7 @@ run's Jobs and cleanup.json, what the run left in its atespace."""
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 import subprocess
 import time
@@ -88,11 +89,19 @@ def record_cleanup(cluster: Cluster, atespace: str, bucket: str, report_prefix: 
             # Kept current, so a list that fails later leaves the last one seen.
             left = record["left"] = actors()
             record["listed"] = True
-            for actor in left:
-                proc = subprocess.run(ate("delete", "actor", actor["name"], "-a", atespace),
-                                      capture_output=True, text=True)  # fmt: skip
-                if proc.returncode:
-                    record["delete_failed"][actor["name"]] = proc.stderr.strip()
+            if left:
+                log(f"reports: deleting {len(left)} leftover actor(s) in {atespace}")
+
+                def delete_one(actor_name: str) -> tuple[str, str]:
+                    proc = subprocess.run(
+                        ate("delete", "actor", actor_name, "-a", atespace), capture_output=True, text=True
+                    )
+                    return actor_name, (proc.stderr.strip() if proc.returncode else "")
+
+                with ThreadPoolExecutor(max_workers=16) as pool:
+                    for actor_name, err in pool.map(delete_one, [a["name"] for a in left]):
+                        if err:
+                            record["delete_failed"][actor_name] = err
             record["deleted"] = len(left) - len(record["delete_failed"])
             deadline = time.monotonic() + ACTOR_DELETE_WAIT_SECS
             while left and time.monotonic() < deadline:
@@ -125,26 +134,42 @@ def upload_logs(
     """Puts each Job's log, as <job>.log, beside the reports in bucket. Taken
     from the pods rather than uploaded by them so a crash is in it too.
     Best-effort: a log not uploaded is still on its pod until the Job's TTL."""
-    prefix = f"{report_prefix}/{run_id}/{name}"
     for job in jobs:
-        # Every pod's, each line prefixed with its pod, as a Job can have several.
-        cmd = cluster.kubectl("logs", f"--selector=job-name={job}", "--prefix", "--tail=-1", "--max-log-requests=50",
-                              namespace=namespace)  # fmt: skip
-        proc = subprocess.run(cmd, capture_output=True, text=True)
-        if proc.returncode == 0 and not proc.stdout:
-            proc.returncode, proc.stderr = 1, "no pods"
-        if proc.returncode != 0:
-            log(f"reports: no log of {job} to upload: {proc.stderr.strip()}", "WARNING")
-            continue
-        uri = f"gs://{bucket}/{prefix}/{job}.log"
-        try:
-            storage.Client().bucket(bucket).blob(f"{prefix}/{job}.log").upload_from_string(
-                proc.stdout, content_type="text/plain"
-            )
-        except Exception as exc:
-            log(f"reports: could not upload {uri}: {exc}", "WARNING")
-        else:
-            log(f"reports: uploaded {uri}")
+        upload_pod_logs(cluster, namespace, f"job-name={job}", job, bucket, report_prefix, run_id, name)
+
+
+def upload_pod_logs(
+    cluster: Cluster,
+    namespace: str,
+    selector: str,
+    log_name: str,
+    bucket: str,
+    report_prefix: str,
+    run_id: str,
+    name: str,
+    since: str | None = None,
+) -> None:
+    """Puts the log of the pods selector matches, as <log_name>.log, beside the
+    reports in bucket, from since on if given, an RFC 3339 time. Best-effort."""
+    prefix = f"{report_prefix}/{run_id}/{name}"
+    # Every pod's, each line prefixed with its pod, as there can be several.
+    cmd = cluster.kubectl("logs", f"--selector={selector}", "--prefix", "--tail=-1", "--max-log-requests=50",
+                          *([f"--since-time={since}"] if since else []), namespace=namespace)  # fmt: skip
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    if proc.returncode == 0 and not proc.stdout:
+        proc.returncode, proc.stderr = 1, "no pods" if not since else "nothing logged"
+    if proc.returncode != 0:
+        log(f"reports: no log of {log_name} to upload: {proc.stderr.strip()}", "WARNING")
+        return
+    uri = f"gs://{bucket}/{prefix}/{log_name}.log"
+    try:
+        storage.Client().bucket(bucket).blob(f"{prefix}/{log_name}.log").upload_from_string(
+            proc.stdout, content_type="text/plain"
+        )
+    except Exception as exc:
+        log(f"reports: could not upload {uri}: {exc}", "WARNING")
+    else:
+        log(f"reports: uploaded {uri}")
 
 
 def download_reports(bucket: str, report_prefix: str, run_id: str, name: str) -> bool:
