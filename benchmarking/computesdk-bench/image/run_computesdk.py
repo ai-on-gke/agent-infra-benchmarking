@@ -113,6 +113,26 @@ BENCHMARK_SPECS: dict[str, RunnerBenchmarkSpec] = {
         result_rel="results/sandbox_fs_api/latest.json",
         default_iterations=20,
     ),
+    "cpu": RunnerBenchmarkSpec(
+        bench_file="substrate/cpu.bench.ts",
+        result_rel="results/sandbox_cpu/latest.json",
+        default_iterations=3,
+    ),
+    "ci-capabilities": RunnerBenchmarkSpec(
+        bench_file="substrate/ci-capabilities.bench.ts",
+        result_rel="results/sandbox_ci_capabilities/latest.json",
+        default_iterations=1,
+    ),
+    "oci-tti": RunnerBenchmarkSpec(
+        bench_file="substrate/oci-tti.bench.ts",
+        result_rel="results/oci_tti/latest.json",
+        default_iterations=5,
+    ),
+    "criu": RunnerBenchmarkSpec(
+        bench_file="substrate/criu.bench.ts",
+        result_rel="results/sandbox_criu/latest.json",
+        default_iterations=1,
+    ),
 }
 
 BENCHMARK_ALIASES = {
@@ -439,6 +459,91 @@ def generate_stats_csv(benchmark_name: str, results_json_path: Path, out_csv_pat
                         meta.get("maxFileBytes"),
                         meta.get("breakReason"),
                     ])
+            elif bench == "cpu":
+                writer.writerow([
+                    "provider", "size", "composite_score", "success_rate",
+                    "single_core_mbps_median", "multi_core_mbps_median", "multi_core_per_vcpu_mbps_median",
+                    "scaling_factor_median", "vcpus_median", "single_ms_median", "multi_ms_median",
+                ])
+                for r in results:
+                    summary = r.get("summary", {})
+                    writer.writerow([
+                        r.get("provider"),
+                        r.get("size") or data.get("size"),
+                        r.get("compositeScore"),
+                        r.get("successRate"),
+                        _med(summary, "singleCoreMBps"),
+                        _med(summary, "multiCoreMBps"),
+                        _med(summary, "multiCorePerVcpuMBps"),
+                        _med(summary, "scalingFactor"),
+                        _med(summary, "vcpus"),
+                        _med(summary, "singleMs"),
+                        _med(summary, "multiMs"),
+                    ])
+            elif bench == "ci-capabilities":
+                writer.writerow([
+                    "provider", "checks_passed", "checks_total", "checks_passed_pct",
+                    "dockerd_passed", "deadline_passed", "failed_checks",
+                ])
+                for r in results:
+                    features = r.get("features") or {}
+                    total = len(features)
+                    passed = sum(1 for v in features.values() if isinstance(v, dict) and v.get("passed") is True)
+                    pct = round((passed / total) * 100) if total else 0
+                    failed = [k for k, v in features.items() if isinstance(v, dict) and v.get("passed") is not True]
+                    writer.writerow([
+                        r.get("provider"),
+                        passed,
+                        total,
+                        pct,
+                        (features.get("dockerd") or {}).get("passed"),
+                        (features.get("deadline") or {}).get("passed"),
+                        ",".join(failed),
+                    ])
+            elif bench == "oci-tti":
+                writer.writerow([
+                    "provider", "mechanism", "composite_score", "success_rate",
+                    "tti_median_ms", "tti_p95_ms", "tti_p99_ms",
+                    "create_ms_median", "marker_ms_median", "destroy_ms_median",
+                ])
+                for r in results:
+                    summary = r.get("summary", {})
+                    tti_s = summary.get("ttiMs", {}) if isinstance(summary.get("ttiMs"), dict) else {}
+                    writer.writerow([
+                        r.get("provider"),
+                        r.get("mechanism"),
+                        r.get("compositeScore"),
+                        r.get("successRate"),
+                        tti_s.get("median"),
+                        tti_s.get("p95"),
+                        tti_s.get("p99"),
+                        _med(summary, "createMs"),
+                        _med(summary, "markerMs"),
+                        _med(summary, "destroyMs"),
+                    ])
+            elif bench == "criu":
+                writer.writerow([
+                    "provider", "checks_passed", "checks_total", "checks_passed_pct",
+                    "criu_supported", "failed_checks",
+                ])
+                for r in results:
+                    features = r.get("features") or {}
+                    total = len(features)
+                    passed = sum(1 for v in features.values() if isinstance(v, dict) and v.get("passed") is True)
+                    pct = round((passed / total) * 100) if total else 0
+                    criu_supported = (
+                        (features.get("memory_preserved") or {}).get("passed") is True
+                        and (features.get("cross_box_memory") or {}).get("passed") is True
+                    )
+                    failed = [k for k, v in features.items() if isinstance(v, dict) and v.get("passed") is not True]
+                    writer.writerow([
+                        r.get("provider"),
+                        passed,
+                        total,
+                        pct,
+                        criu_supported,
+                        ",".join(failed),
+                    ])
     except Exception as exc:
         print(f"Failed to generate stats CSV: {exc}", file=sys.stderr)
 
@@ -500,6 +605,7 @@ def build_benchmark_plan(
         ("BURST_COUNT", "burst_count"),
         ("IDLE_MS", "idle_ms"),
         ("BENCH_PAUSE_WAIT_MS", "pause_wait_ms"),
+        ("SUBSTRATE_CPU_SIZE", "cpu_size"),
     ):
         if base_env.get(env_key):
             extra_info[info_key] = base_env[env_key]

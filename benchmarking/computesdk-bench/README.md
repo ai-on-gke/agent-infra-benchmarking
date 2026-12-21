@@ -46,6 +46,12 @@ These use Substrate's `SuspendEnvironment` (`pause`/`resume`) and streaming `Fil
 - **Pause Resume** (`pause-resume` / `sandbox-pause-resume.bench.ts`): creates a sandbox, writes a marker file under `/workspace`, suspends the running actor (`SuspendEnvironment`), resumes the same actor, and verifies the marker and box identity survived.
 - **Filesystem API Throughput** (`fs-api` / `sandbox-fs-api.bench.ts`): sweeps write/read/verify/delete across 40 KiB, 1 MiB, 16 MiB, 64 MiB, and 128 MiB payloads (4 rounds × 5 sizes = 20 tasks) over gRPC `FileSystemService`.
 
+### Tier 3 Stealth Sandbox Benchmarks (`benchmarks/stealth/sandbox/`)
+- **CPU** (`cpu-small` / `cpu-medium` / `cpu-large` / `cpu-xlarge` / `cpu.bench.ts`): measures single-core and all-core SHA-256 throughput per market size tier (`1c/2G` through `8c/16G`), deploying `computesdk-template` at each variant's exact CPU/memory limits.
+- **CI Capabilities** (`ci-capabilities-gvisor` / `ci-capabilities-microvm` / `sandbox-ci-capabilities.bench.ts`): probes exec semantics (including per-command `env` and timeout), `getById` reconnect, concurrent/detached exec, egress, git, 4c/8G/16G floor, `dockerd` + container checks, and instance deadline.
+- **OCI Boot TTI** (`oci-tti` / `oci-tti.bench.ts`): measures create → `cat /etc/os-release` on the stock `ubuntu:24.04` rootfs (`computesdk-bench-ubuntu-rootfs`).
+- **CRIU** (`criu` / `sandbox-criu.bench.ts`): probes in-guest CRIU dump/restore and cross-box restore on `microvm` (gVisor does not support CRIU).
+
 ---
 
 ## 2. Running Scenarios
@@ -68,6 +74,11 @@ These use Substrate's `SuspendEnvironment` (`pause`/`resume`) and streaming `Fil
 ./benchmarking/tools/run --dev-infra computesdk-dev --scenario burst-tti-1k
 ./benchmarking/tools/run --dev-infra computesdk-dev --scenario pause-resume
 ./benchmarking/tools/run --dev-infra computesdk-dev --scenario fs-api
+./benchmarking/tools/run --dev-infra computesdk-dev --scenario cpu-xlarge
+./benchmarking/tools/run --dev-infra computesdk-dev --scenario ci-capabilities-gvisor
+./benchmarking/tools/run --dev-infra computesdk-dev --scenario ci-capabilities-microvm
+./benchmarking/tools/run --dev-infra computesdk-dev --scenario oci-tti
+./benchmarking/tools/run --dev-infra computesdk-dev --scenario criu
 ```
 
 ---

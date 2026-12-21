@@ -326,6 +326,82 @@ class CheckCase(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "pause-wait-ms.*whole number >= 0"):
             computesdk.check_case("neg-pr-wait", self.valid_case(benchmark="pause-resume", **{"pause-wait-ms": -1}))
 
+    def test_tier3_stealth_defaults_and_cpu_size_validation(self):
+        for size, (cpu, mem) in (("small", ("1", "2Gi")), ("medium", ("2", "4Gi")), ("large", ("4", "8Gi")), ("xlarge", ("8", "16Gi"))):
+            opts = computesdk.check_case(
+                f"cpu-{size}",
+                {
+                    "type": "computesdk",
+                    "computesdk": {
+                        "benchmark": "cpu",
+                        "provider": "substrate",
+                        "cpu-size": size,
+                        "install": {"substrate": {"sandbox-class": "gvisor"}},
+                    },
+                },
+            )["computesdk"]
+            self.assertEqual((opts["iterations"], opts["cpu-size"], opts["actor-cpu"], opts["actor-memory"]), (3, size, cpu, mem))
+
+        cpu_default = computesdk.check_case(
+            "cpu-default",
+            {
+                "type": "computesdk",
+                "computesdk": {
+                    "benchmark": "cpu",
+                    "provider": "substrate",
+                    "install": {"substrate": {"sandbox-class": "gvisor"}},
+                },
+            },
+        )["computesdk"]
+        self.assertEqual((cpu_default["cpu-size"], cpu_default["actor-cpu"], cpu_default["actor-memory"]), ("xlarge", "8", "16Gi"))
+
+        with self.assertRaisesRegex(ValueError, "cpu-size.*only valid"):
+            computesdk.check_case("bad-cpu-size-bench", self.valid_case(benchmark="oci-tti", **{"cpu-size": "small"}))
+
+        with self.assertRaisesRegex(ValueError, "cpu-size.*must be one of"):
+            computesdk.check_case("bad-cpu-size-val", self.valid_case(benchmark="cpu", **{"cpu-size": "giant"}))
+
+        ci = computesdk.check_case(
+            "ci-default",
+            {
+                "type": "computesdk",
+                "computesdk": {
+                    "benchmark": "ci-capabilities",
+                    "provider": "substrate",
+                    "install": {"substrate": {"sandbox-class": "gvisor"}},
+                },
+            },
+        )["computesdk"]
+        self.assertEqual((ci["iterations"], ci["actor-cpu"], ci["actor-memory"]), (1, "8", "16Gi"))
+
+        oci = computesdk.check_case(
+            "oci-default",
+            {
+                "type": "computesdk",
+                "computesdk": {
+                    "benchmark": "oci-tti",
+                    "provider": "substrate",
+                    "install": {"substrate": {"sandbox-class": "gvisor"}},
+                },
+            },
+        )["computesdk"]
+        self.assertEqual((oci["iterations"], oci["actor-cpu"], oci["actor-memory"]), (5, "2", "2Gi"))
+        self.assertEqual(computesdk.rootfs_image_for("oci-tti"), computesdk.UBUNTU_ROOTFS_IMAGE)
+        self.assertEqual(computesdk.rootfs_image_for("cpu"), computesdk.ROOTFS_IMAGE)
+
+        criu = computesdk.check_case(
+            "criu-default",
+            {
+                "type": "computesdk",
+                "computesdk": {
+                    "benchmark": "criu",
+                    "provider": "substrate",
+                    "install": {"substrate": {"sandbox-class": "microvm"}},
+                },
+            },
+        )["computesdk"]
+        self.assertEqual((criu["iterations"], criu["actor-cpu"], criu["actor-memory"]), (1, "2", "4Gi"))
+
 
 class RunComputesdk(unittest.TestCase):
     @classmethod
@@ -720,6 +796,129 @@ class RunComputesdk(unittest.TestCase):
             cluster_cfg = computesdk.cluster_config(name, checked)
             self.assertEqual(cluster_cfg.sandboxed_nodes, 1)
             self.assertEqual(cluster_cfg.sandboxed_machine_type, "c3-standard-22")
+
+    def test_tier3_stealth_plans_csv_and_scenarios(self):
+        from scenario_runner.scenarios.file import SCENARIOS_FILE, load_scenarios
+
+        for bench, expected_file, expected_res in (
+            ("cpu", "substrate/cpu.bench.ts", "/app/results/sandbox_cpu/latest.json"),
+            ("ci-capabilities", "substrate/ci-capabilities.bench.ts", "/app/results/sandbox_ci_capabilities/latest.json"),
+            ("oci-tti", "substrate/oci-tti.bench.ts", "/app/results/oci_tti/latest.json"),
+            ("criu", "substrate/criu.bench.ts", "/app/results/sandbox_criu/latest.json"),
+        ):
+            base_env = {"SUBSTRATE_CPU_SIZE": "large"} if bench == "cpu" else {}
+            cmd, _env, svg_cmd, result_src, svg_src, extra_info = self.mod.build_benchmark_plan(
+                bench, "substrate", "3", "1", base_env, app_dir=Path("/app")
+            )
+            self.assertEqual(cmd[5], expected_file)
+            self.assertIsNone(svg_cmd)
+            self.assertIsNone(svg_src)
+            self.assertEqual(result_src, Path(expected_res))
+            if bench == "cpu":
+                self.assertEqual(extra_info["cpu_size"], "large")
+
+        samples = {
+            "cpu": (
+                {
+                    "size": "xlarge",
+                    "results": [{
+                        "provider": "substrate",
+                        "size": "xlarge",
+                        "compositeScore": 88.4,
+                        "successRate": 1.0,
+                        "summary": {
+                            "singleCoreMBps": {"median": 1650},
+                            "multiCoreMBps": {"median": 12400},
+                            "multiCorePerVcpuMBps": {"median": 1550},
+                            "scalingFactor": {"median": 7.5},
+                            "vcpus": {"median": 8},
+                            "singleMs": {"median": 2600},
+                            "multiMs": {"median": 1380},
+                        },
+                    }]
+                },
+                {"provider": "substrate", "size": "xlarge", "multi_core_mbps_median": "12400", "scaling_factor_median": "7.5"},
+            ),
+            "ci-capabilities": (
+                {
+                    "results": [{
+                        "provider": "substrate",
+                        "features": {
+                            "create": {"passed": True},
+                            "exec": {"passed": True},
+                            "dockerd": {"passed": True},
+                            "deadline": {"passed": False, "error": "deadline not honored"},
+                        },
+                    }]
+                },
+                {"provider": "substrate", "checks_passed": "3", "checks_total": "4", "checks_passed_pct": "75", "dockerd_passed": "True", "deadline_passed": "False", "failed_checks": "deadline"},
+            ),
+            "oci-tti": (
+                {
+                    "results": [{
+                        "provider": "substrate",
+                        "mechanism": "template",
+                        "compositeScore": 92.1,
+                        "successRate": 1.0,
+                        "summary": {
+                            "ttiMs": {"median": 420, "p95": 510, "p99": 550},
+                            "createMs": {"median": 380},
+                            "markerMs": {"median": 40},
+                            "destroyMs": {"median": 70},
+                        },
+                    }]
+                },
+                {"provider": "substrate", "mechanism": "template", "tti_median_ms": "420", "marker_ms_median": "40"},
+            ),
+            "criu": (
+                {
+                    "results": [{
+                        "provider": "substrate",
+                        "features": {
+                            "create": {"passed": True},
+                            "kernel": {"passed": True},
+                            "memory_preserved": {"passed": True},
+                            "cross_box_memory": {"passed": False, "error": "restore failed"},
+                        },
+                    }]
+                },
+                {"provider": "substrate", "checks_passed": "3", "checks_total": "4", "criu_supported": "False", "failed_checks": "cross_box_memory"},
+            ),
+        }
+        for bench, (payload, expected_fields) in samples.items():
+            with tempfile.TemporaryDirectory() as tmp:
+                src = Path(tmp) / f"{bench}.json"
+                out = Path(tmp) / f"{bench}.csv"
+                src.write_text(json.dumps(payload))
+                self.mod.generate_stats_csv(bench, src, out)
+                with out.open() as f:
+                    rows = list(csv.DictReader(f))
+            self.assertEqual(len(rows), 1, bench)
+            for k, v in expected_fields.items():
+                self.assertEqual(rows[0][k], v, f"{bench}.{k}")
+
+        scenarios = load_scenarios(SCENARIOS_FILE)
+        for size, (cpu, mem) in (("small", ("1", "2Gi")), ("medium", ("2", "4Gi")), ("large", ("4", "8Gi")), ("xlarge", ("8", "16Gi"))):
+            name = f"cpu-{size}"
+            self.assertIn(name, scenarios.cases)
+            checked = computesdk.check_case(name, scenarios.cases[name])
+            opts = checked["computesdk"]
+            self.assertEqual((opts["benchmark"], opts["cpu-size"], opts["actor-cpu"], opts["actor-memory"]), ("cpu", size, cpu, mem))
+
+        ci_gvisor = computesdk.check_case("ci-capabilities-gvisor", scenarios.cases["ci-capabilities-gvisor"])
+        self.assertEqual(ci_gvisor["computesdk"]["install"]["substrate"]["sandbox-class"], "gvisor")
+        self.assertEqual(computesdk.cluster_config("ci-capabilities-gvisor", ci_gvisor).sandboxed_machine_type, "c3-standard-22")
+
+        ci_microvm = computesdk.check_case("ci-capabilities-microvm", scenarios.cases["ci-capabilities-microvm"])
+        self.assertEqual(ci_microvm["computesdk"]["install"]["substrate"]["sandbox-class"], "microvm")
+        self.assertTrue(computesdk.cluster_config("ci-capabilities-microvm", ci_microvm).nested_virtualization)
+
+        oci = computesdk.check_case("oci-tti", scenarios.cases["oci-tti"])
+        self.assertEqual((oci["computesdk"]["benchmark"], oci["computesdk"]["iterations"]), ("oci-tti", 5))
+
+        criu = computesdk.check_case("criu", scenarios.cases["criu"])
+        self.assertEqual(criu["computesdk"]["install"]["substrate"]["sandbox-class"], "microvm")
+        self.assertTrue(computesdk.cluster_config("criu", criu).nested_virtualization)
 
 
 class RenderApiAndAccessPolicy(unittest.TestCase):

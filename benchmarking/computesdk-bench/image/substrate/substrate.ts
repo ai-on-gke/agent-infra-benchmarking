@@ -205,12 +205,16 @@ async function waitSuspended(envs: any, sandbox: SubstrateSandbox, timeoutMs: nu
 
 function exec(procs: any, sandbox: SubstrateSandbox, command: string, options?: RunCommandOptions): Promise<CommandResult> {
   const start = performance.now();
-  const deadline = new Date(Date.now() + (options?.timeout ?? 60_000));
+  const timeoutMs = options?.timeout ?? 60_000;
+  const deadline = new Date(Date.now() + timeoutMs);
   const md = envMetadata(sandbox);
   const env = options?.env ? { ...(sandbox.env ?? {}), ...options.env } : (sandbox.env ?? {});
+  const timeout = options?.timeout
+    ? { seconds: Math.floor(timeoutMs / 1000), nanos: (timeoutMs % 1000) * 1_000_000 }
+    : undefined;
 
   return new Promise((resolve, reject) => {
-    procs.StartProcess({ command: ['sh', '-c', command], env }, md, { deadline }, (err: any, proc: any) => {
+    procs.StartProcess({ command: ['sh', '-c', command], env, ...(timeout ? { timeout } : {}) }, md, { deadline }, (err: any, proc: any) => {
       if (err) return reject(err);
 
       const stream = procs.StreamProcessOutput({ process_id: proc.process_id, follow: true }, md, { deadline });

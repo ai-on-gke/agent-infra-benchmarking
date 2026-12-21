@@ -1025,7 +1025,7 @@ cases:
           sandboxed-nodes: 10
           sandboxed-machine-type: c3-standard-22
 
-  # ComputeSDK Stealth (Tier 2) — Sandbox Pause Resume: creates a sandbox,
+  # ComputeSDK Stealth — Sandbox Pause Resume: creates a sandbox,
   # writes a marker file via FileSystemService, suspends the running actor
   # (SuspendEnvironment), resumes the same actor, and verifies the marker and
   # box identity survived.
@@ -1046,7 +1046,7 @@ cases:
           sandboxed-nodes: 1
           sandboxed-machine-type: c3-standard-22
 
-  # ComputeSDK Stealth (Tier 2) — Sandbox Filesystem API Throughput: sweeps
+  # ComputeSDK Stealth — Sandbox Filesystem API Throughput: sweeps
   # write/read/verify/delete across 40 KiB, 1 MiB, 16 MiB, 64 MiB, and 128 MiB
   # payloads (4 rounds x 5 sizes = 20 tasks) over gRPC FileSystemService.
   fs-api:
@@ -1066,6 +1066,122 @@ cases:
         cluster:
           sandboxed-nodes: 1
           sandboxed-machine-type: c3-standard-22
+
+  # ComputeSDK Stealth — Sandbox CPU: measures single-core and all-core
+  # SHA-256 throughput across the four ComputeSDK market size tiers
+  # (small 1c/2G, medium 2c/4G, large 4c/8G, xlarge 8c/16G).
+  cpu:
+    repeats:
+      count: 1
+      warmups: 1
+    computesdk:
+      benchmark: cpu
+      provider: substrate
+      iterations: 3
+      concurrency: 1
+      install:
+        substrate:
+          sandbox-class: gvisor
+      infra:
+        cluster:
+          sandboxed-nodes: 1
+          sandboxed-machine-type: c3-standard-22
+    variants:
+      small:
+        computesdk:
+          cpu-size: small
+          actor-cpu: "1"
+          actor-memory: 2Gi
+      medium:
+        computesdk:
+          cpu-size: medium
+          actor-cpu: "2"
+          actor-memory: 4Gi
+      large:
+        computesdk:
+          cpu-size: large
+          actor-cpu: "4"
+          actor-memory: 8Gi
+      xlarge:
+        computesdk:
+          cpu-size: xlarge
+          actor-cpu: "8"
+          actor-memory: 16Gi
+
+  # ComputeSDK Stealth — Sandbox CI Capabilities: probes exec semantics,
+  # reconnect, concurrent/detached exec, egress, git, 4c/8G/16G floor, dockerd +
+  # container checks, and instance deadline. Variants cover gVisor and microVM.
+  ci-capabilities:
+    repeats:
+      count: 1
+      warmups: 0
+    computesdk:
+      benchmark: ci-capabilities
+      provider: substrate
+      iterations: 1
+      concurrency: 1
+      actor-cpu: "8"
+      actor-memory: 16Gi
+    variants:
+      gvisor:
+        computesdk:
+          install:
+            substrate:
+              sandbox-class: gvisor
+          infra:
+            cluster:
+              sandboxed-nodes: 1
+              sandboxed-machine-type: c3-standard-22
+      microvm:
+        computesdk:
+          install:
+            substrate:
+              sandbox-class: microvm
+          infra:
+            cluster:
+              sandboxed-nodes: 1
+              nested-virtualization: true
+
+  # ComputeSDK Stealth — OCI Boot TTI: measures create -> `cat /etc/os-release`
+  # on the stock ubuntu:24.04 reference rootfs image (computesdk-bench-ubuntu-rootfs).
+  oci-tti:
+    repeats:
+      count: 1
+      warmups: 1
+    computesdk:
+      benchmark: oci-tti
+      provider: substrate
+      iterations: 5
+      concurrency: 1
+      install:
+        substrate:
+          sandbox-class: gvisor
+      infra:
+        cluster:
+          sandboxed-nodes: 1
+          sandboxed-machine-type: c3-standard-22
+
+  # ComputeSDK Stealth — Sandbox CRIU: probes in-guest CRIU process
+  # checkpoint/restore and cross-box restore. Runs on microVM because gVisor
+  # does not support CRIU.
+  criu:
+    repeats:
+      count: 1
+      warmups: 0
+    computesdk:
+      benchmark: criu
+      provider: substrate
+      iterations: 1
+      concurrency: 1
+      actor-cpu: "2"
+      actor-memory: 4Gi
+      install:
+        substrate:
+          sandbox-class: microvm
+      infra:
+        cluster:
+          sandboxed-nodes: 1
+          nested-virtualization: true
 
   # The scenario-runner's Terraform path on infra/clusters/dummy, which creates
   # no GCP resources and so has nothing to benchmark on.
