@@ -890,7 +890,7 @@ cases:
               sandboxed-nodes: 120
               sandboxed-machine-type: c3-standard-88
 
-  # ComputeSDK Stealth (Tier 1) — Sandbox Burst Survival: launches a burst of
+  # ComputeSDK Stealth — Sandbox Burst Survival: launches a burst of
   # sandboxes concurrently, holds them idle for 60s, verifies liveness on all
   # survivors, and destroys them.
   burst-survival:
@@ -916,7 +916,7 @@ cases:
           sandboxed-nodes: 1
           sandboxed-machine-type: c3-standard-22
 
-  # ComputeSDK Stealth (Tier 1) — Sandbox Rootfs: measures root disk sequential
+  # ComputeSDK Stealth — Sandbox Rootfs: measures root disk sequential
   # write/read throughput (256 MiB), 100x64 KiB small-file ops, and POSIX
   # filesystem probes.
   rootfs:
@@ -936,7 +936,7 @@ cases:
           sandboxed-nodes: 1
           sandboxed-machine-type: c3-standard-22
 
-  # ComputeSDK Stealth (Tier 1) — Sandbox Filesystem I/O: runs the deterministic
+  # ComputeSDK Stealth — Sandbox Filesystem I/O: runs the deterministic
   # SQLite suite inside a sandbox across default (WAL), fsync (FULL), and large
   # (50k-row) modes.
   fs-io:
@@ -956,7 +956,7 @@ cases:
           sandboxed-nodes: 1
           sandboxed-machine-type: c3-standard-22
 
-  # ComputeSDK Stealth (Tier 1) — Sandbox OS Capabilities: runs docker-preflight.sh
+  # ComputeSDK Stealth — Sandbox OS Capabilities: runs docker-preflight.sh
   # inside a sandbox to probe namespaces, cgroups, devices, overlayfs, sysctls,
   # capabilities, syscalls, and egress reachability.
   os-capabilities:
@@ -976,7 +976,7 @@ cases:
           sandboxed-nodes: 1
           sandboxed-machine-type: c3-standard-22
 
-  # ComputeSDK Stealth (Tier 1) — Sandbox CPU Burst: over-tasks a 1 vCPU / 2 GiB
+  # ComputeSDK Stealth — Sandbox CPU Burst: over-tasks a 1 vCPU / 2 GiB
   # sandbox with worker threads to measure CPU delivery and burst headroom.
   cpu-burst:
     repeats:
@@ -997,7 +997,7 @@ cases:
           sandboxed-nodes: 1
           sandboxed-machine-type: c3-standard-22
 
-  # ComputeSDK Stealth (Tier 1) — Sandbox Burst TTI 1k: launches 1,000 sandboxes
+  # ComputeSDK Stealth — Sandbox Burst TTI 1k: launches 1,000 sandboxes
   # in one concurrent wave, runs `node -v`, holds the full fleet for 60s, runs
   # liveness checks across all boxes, and tears them down.
   burst-tti-1k:
@@ -1023,6 +1023,48 @@ cases:
       infra:
         cluster:
           sandboxed-nodes: 10
+          sandboxed-machine-type: c3-standard-22
+
+  # ComputeSDK Stealth (Tier 2) — Sandbox Pause Resume: creates a sandbox,
+  # writes a marker file via FileSystemService, suspends the running actor
+  # (SuspendEnvironment), resumes the same actor, and verifies the marker and
+  # box identity survived.
+  pause-resume:
+    repeats:
+      count: 1
+      warmups: 1
+    computesdk:
+      benchmark: pause-resume
+      provider: substrate
+      iterations: 3
+      concurrency: 1
+      install:
+        substrate:
+          sandbox-class: gvisor
+      infra:
+        cluster:
+          sandboxed-nodes: 1
+          sandboxed-machine-type: c3-standard-22
+
+  # ComputeSDK Stealth (Tier 2) — Sandbox Filesystem API Throughput: sweeps
+  # write/read/verify/delete across 40 KiB, 1 MiB, 16 MiB, 64 MiB, and 128 MiB
+  # payloads (4 rounds x 5 sizes = 20 tasks) over gRPC FileSystemService.
+  fs-api:
+    repeats:
+      count: 1
+      warmups: 1
+    computesdk:
+      benchmark: fs-api
+      provider: substrate
+      iterations: 20
+      concurrency: 1
+      actor-memory: 4Gi
+      install:
+        substrate:
+          sandbox-class: gvisor
+      infra:
+        cluster:
+          sandboxed-nodes: 1
           sandboxed-machine-type: c3-standard-22
 
   # The scenario-runner's Terraform path on infra/clusters/dummy, which creates

@@ -287,6 +287,45 @@ class CheckCase(unittest.TestCase):
         self.assertEqual(env["BURST_COUNT"], "5")
         self.assertEqual(env["IDLE_MS"], "60000")
 
+    def test_tier2_stealth_defaults_and_pause_wait_validation(self):
+        pr = computesdk.check_case(
+            "test-pause-resume",
+            {
+                "type": "computesdk",
+                "computesdk": {
+                    "benchmark": "pause-resume",
+                    "provider": "substrate",
+                    "install": {"substrate": {"sandbox-class": "gvisor"}},
+                },
+            },
+        )["computesdk"]
+        self.assertEqual((pr["iterations"], pr["concurrency"], pr["actor-cpu"], pr["actor-memory"]), (3, 1, "2", "2Gi"))
+
+        fs_api = computesdk.check_case(
+            "test-fs-api",
+            {
+                "type": "computesdk",
+                "computesdk": {
+                    "benchmark": "fs-api",
+                    "provider": "substrate",
+                    "install": {"substrate": {"sandbox-class": "gvisor"}},
+                },
+            },
+        )["computesdk"]
+        self.assertEqual((fs_api["iterations"], fs_api["concurrency"], fs_api["actor-cpu"], fs_api["actor-memory"]), (20, 1, "2", "4Gi"))
+
+        with_wait = computesdk.check_case(
+            "test-pr-wait",
+            self.valid_case(benchmark="pause-resume", iterations=2, concurrency=1, **{"pause-wait-ms": 5000}),
+        )
+        self.assertEqual(with_wait["computesdk"]["pause-wait-ms"], 5000)
+
+        with self.assertRaisesRegex(ValueError, "pause-wait-ms.*only valid"):
+            computesdk.check_case("bad-pr-wait", self.valid_case(benchmark="fs-api", **{"pause-wait-ms": 1000}))
+
+        with self.assertRaisesRegex(ValueError, "pause-wait-ms.*whole number >= 0"):
+            computesdk.check_case("neg-pr-wait", self.valid_case(benchmark="pause-resume", **{"pause-wait-ms": -1}))
+
 
 class RunComputesdk(unittest.TestCase):
     @classmethod
@@ -575,6 +614,111 @@ class RunComputesdk(unittest.TestCase):
             self.assertEqual(opts["actor-memory"], mem)
             cluster_cfg = computesdk.cluster_config(name, checked)
             self.assertEqual(cluster_cfg.sandboxed_nodes, nodes)
+            self.assertEqual(cluster_cfg.sandboxed_machine_type, "c3-standard-22")
+
+    def test_tier2_stealth_plans_csv_and_scenarios(self):
+        from scenario_runner.scenarios.file import SCENARIOS_FILE, load_scenarios
+
+        cmd, _env, svg_cmd, result_src, svg_src, extra_info = self.mod.build_benchmark_plan(
+            "pause-resume", "substrate", "3", "1", {"BENCH_PAUSE_WAIT_MS": "2000"}, app_dir=Path("/app")
+        )
+        self.assertEqual(cmd[5], "substrate/pause-resume.bench.ts")
+        self.assertIsNone(svg_cmd)
+        self.assertIsNone(svg_src)
+        self.assertEqual(result_src, Path("/app/results/sandbox_pause_resume/latest.json"))
+        self.assertEqual(extra_info["pause_wait_ms"], "2000")
+
+        cmd, _env, svg_cmd, result_src, svg_src, _extra = self.mod.build_benchmark_plan(
+            "fs-api", "substrate", "20", "1", {}, app_dir=Path("/app")
+        )
+        self.assertEqual(cmd[5], "substrate/fs-api.bench.ts")
+        self.assertEqual(result_src, Path("/app/results/sandbox_fs_api/latest.json"))
+
+        pr_payload = {
+            "results": [{
+                "provider": "substrate",
+                "compositeScore": 94.2,
+                "successRate": 1.0,
+                "pauseSupported": True,
+                "pauseModel": "native",
+                "sameBox": True,
+                "summary": {
+                    "createMs": {"median": 410},
+                    "pauseMs": {"median": 650, "p95": 720},
+                    "resumeMs": {"median": 280, "p95": 340},
+                    "destroyMs": {"median": 90},
+                    "totalMs": {"median": 1520},
+                },
+            }]
+        }
+        fs_api_payload = {
+            "results": [
+                {
+                    "provider": "substrate",
+                    "fileSize": "40k",
+                    "compositeScore": 155.0,
+                    "successRate": 1.0,
+                    "summary": {
+                        "size40kWriteMs": {"median": 12},
+                        "size40kReadMs": {"median": 8},
+                        "size40kDeleteMs": {"median": 5},
+                        "size40kMs": {"median": 25, "p95": 30},
+                    },
+                    "meta": {"maxFileBytes": 134217728, "breakReason": "ok"},
+                },
+                {
+                    "provider": "substrate",
+                    "fileSize": "1m",
+                    "compositeScore": 155.0,
+                    "successRate": 1.0,
+                    "summary": {
+                        "size1mWriteMs": {"median": 45},
+                        "size1mReadMs": {"median": 32},
+                        "size1mDeleteMs": {"median": 6},
+                        "size1mMs": {"median": 83, "p95": 95},
+                    },
+                    "meta": {"maxFileBytes": 134217728, "breakReason": "ok"},
+                },
+            ]
+        }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pr_src = Path(tmp) / "pr.json"
+            pr_out = Path(tmp) / "pr.csv"
+            pr_src.write_text(json.dumps(pr_payload))
+            self.mod.generate_stats_csv("pause-resume", pr_src, pr_out)
+            with pr_out.open() as f:
+                pr_rows = list(csv.DictReader(f))
+            self.assertEqual(len(pr_rows), 1)
+            self.assertEqual(pr_rows[0]["pause_supported"], "True")
+            self.assertEqual(pr_rows[0]["pause_model"], "native")
+            self.assertEqual(pr_rows[0]["same_box"], "True")
+            self.assertEqual(pr_rows[0]["pause_ms_median"], "650")
+            self.assertEqual(pr_rows[0]["resume_ms_median"], "280")
+
+            fs_src = Path(tmp) / "fs.json"
+            fs_out = Path(tmp) / "fs.csv"
+            fs_src.write_text(json.dumps(fs_api_payload))
+            self.mod.generate_stats_csv("fs-api", fs_src, fs_out)
+            with fs_out.open() as f:
+                fs_rows = list(csv.DictReader(f))
+            self.assertEqual(len(fs_rows), 2)
+            self.assertEqual(fs_rows[0]["file_size"], "40k")
+            self.assertEqual(fs_rows[0]["rt_ms_median"], "25")
+            self.assertEqual(fs_rows[1]["file_size"], "1m")
+            self.assertEqual(fs_rows[1]["write_ms_median"], "45")
+            self.assertEqual(fs_rows[1]["break_reason"], "ok")
+
+        scenarios = load_scenarios(SCENARIOS_FILE)
+        for name, expected_iters, expected_mem in (("pause-resume", 3, "2Gi"), ("fs-api", 20, "4Gi")):
+            self.assertIn(name, scenarios.cases)
+            checked = computesdk.check_case(name, scenarios.cases[name])
+            opts = checked["computesdk"]
+            self.assertEqual(opts["benchmark"], name)
+            self.assertEqual(opts["iterations"], expected_iters)
+            self.assertEqual(opts["actor-memory"], expected_mem)
+            cluster_cfg = computesdk.cluster_config(name, checked)
+            self.assertEqual(cluster_cfg.sandboxed_nodes, 1)
             self.assertEqual(cluster_cfg.sandboxed_machine_type, "c3-standard-22")
 
 

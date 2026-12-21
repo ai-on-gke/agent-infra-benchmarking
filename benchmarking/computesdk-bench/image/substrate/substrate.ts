@@ -4,7 +4,13 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as grpc from '@grpc/grpc-js';
 import * as protoLoader from '@grpc/proto-loader';
-import { defineProvider, type CommandResult, type RunCommandOptions, type SandboxInfo } from '@computesdk/provider';
+import {
+  defineProvider,
+  type CommandResult,
+  type FileEntry,
+  type RunCommandOptions,
+  type SandboxInfo,
+} from '@computesdk/provider';
 
 // Environments are driven through ate-env-api (agent-substrate/env): lifecycle
 // over EnvironmentService, commands over ProcessService, which it proxies to
@@ -36,6 +42,9 @@ const ateapi = loaded.substrate.ateapi.v1;
 const DEFAULT_API_ADDR = 'ate-env-api.ate-env.svc.cluster.local:7777';
 const DEFAULT_ATESPACE = 'ate-env';
 const READY_POLL_MS = 20;
+const PAUSE_TIMEOUT_MS = 120_000;
+const FS_TIMEOUT_MS = 300_000;
+const WRITE_CHUNK_BYTES = 256 * 1024;
 const WAKE_PROBE_ID = 'substrate-provider-wake';
 const API_EGRESS_TIMEOUT_MS = 5_000;
 const DEFAULT_API_TOKEN_FILE = '/var/run/secrets/ateapi/token';
@@ -64,6 +73,7 @@ export interface SubstrateSandbox {
 interface Clients {
   envs: any;
   procs: any;
+  fs: any;
 }
 
 // Created once per address and shared by every sandbox.
@@ -73,7 +83,11 @@ function clients(addr: string): Clients {
   let c = clientsByAddr.get(addr);
   if (!c) {
     const creds = grpc.credentials.createInsecure();
-    c = { envs: new ateenv.EnvironmentService(addr, creds), procs: new ateenv.ProcessService(addr, creds) };
+    c = {
+      envs: new ateenv.EnvironmentService(addr, creds),
+      procs: new ateenv.ProcessService(addr, creds),
+      fs: new ateenv.FileSystemService(addr, creds),
+    };
     clientsByAddr.set(addr, c);
   }
   return c;
@@ -102,13 +116,101 @@ function envMetadata(sandbox: SubstrateSandbox): grpc.Metadata {
   return md;
 }
 
+function shellQuote(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+function readFileGrpc(fsClient: any, sandbox: SubstrateSandbox, filePath: string): Promise<string> {
+  const deadline = new Date(Date.now() + FS_TIMEOUT_MS);
+  const md = envMetadata(sandbox);
+
+  return new Promise((resolve, reject) => {
+    const stream = fsClient.ReadFile({ path: filePath }, md, { deadline });
+    const chunks: Buffer[] = [];
+    stream.on('data', (msg: any) => {
+      if (msg.chunk) {
+        chunks.push(Buffer.isBuffer(msg.chunk) ? msg.chunk : Buffer.from(msg.chunk));
+      }
+    });
+    stream.on('error', (err: any) => reject(err));
+    stream.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+  });
+}
+
+function writeFileGrpc(fsClient: any, sandbox: SubstrateSandbox, filePath: string, content: string): Promise<void> {
+  const deadline = new Date(Date.now() + FS_TIMEOUT_MS);
+  const md = envMetadata(sandbox);
+  const data = Buffer.from(content, 'utf8');
+
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const done = (err?: any) => {
+      if (settled) return;
+      settled = true;
+      if (err) reject(err);
+      else resolve();
+    };
+
+    const stream = fsClient.WriteFile(md, { deadline }, (err: any) => done(err));
+    stream.on('error', (err: any) => done(err));
+
+    // Guest rejects zero-message streams, so always send at least one message.
+    if (data.length === 0) {
+      stream.write({ path: filePath, chunk: Buffer.alloc(0) });
+      stream.end();
+      return;
+    }
+
+    let offset = 0;
+    const pump = () => {
+      while (!settled && offset < data.length) {
+        const end = Math.min(offset + WRITE_CHUNK_BYTES, data.length);
+        const chunk = data.subarray(offset, end);
+        const msg = offset === 0 ? { path: filePath, chunk } : { chunk };
+        offset = end;
+        if (!stream.write(msg)) {
+          stream.once('drain', pump);
+          return;
+        }
+      }
+      if (!settled) stream.end();
+    };
+    pump();
+  });
+}
+
+async function waitSuspended(envs: any, sandbox: SubstrateSandbox, timeoutMs: number): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  let lastStatus = 'ENVIRONMENT_STATUS_UNSPECIFIED';
+  while (Date.now() < deadline) {
+    const res: any = await unary(
+      envs,
+      'GetEnvironment',
+      { id: sandbox.id, atespace: sandbox.atespace },
+      Math.max(1_000, deadline - Date.now()),
+    );
+    lastStatus = res.environment?.status ?? lastStatus;
+    if (lastStatus === 'ENVIRONMENT_STATUS_SUSPENDED' || lastStatus === 'ENVIRONMENT_STATUS_PAUSED') {
+      return;
+    }
+    if (lastStatus === 'ENVIRONMENT_STATUS_CRASHED' || lastStatus === 'ENVIRONMENT_STATUS_DELETING') {
+      throw new Error(`Environment ${sandbox.atespace}/${sandbox.id} entered ${lastStatus} while suspending`);
+    }
+    await new Promise((r) => setTimeout(r, READY_POLL_MS));
+  }
+  throw new Error(
+    `Timed out after ${timeoutMs}ms waiting for ${sandbox.atespace}/${sandbox.id} to suspend (last status: ${lastStatus})`,
+  );
+}
+
 function exec(procs: any, sandbox: SubstrateSandbox, command: string, options?: RunCommandOptions): Promise<CommandResult> {
   const start = performance.now();
   const deadline = new Date(Date.now() + (options?.timeout ?? 60_000));
   const md = envMetadata(sandbox);
+  const env = options?.env ? { ...(sandbox.env ?? {}), ...options.env } : (sandbox.env ?? {});
 
   return new Promise((resolve, reject) => {
-    procs.StartProcess({ command: ['sh', '-c', command], env: sandbox.env ?? {} }, md, { deadline }, (err: any, proc: any) => {
+    procs.StartProcess({ command: ['sh', '-c', command], env }, md, { deadline }, (err: any, proc: any) => {
       if (err) return reject(err);
 
       const stream = procs.StreamProcessOutput({ process_id: proc.process_id, follow: true }, md, { deadline });
@@ -388,6 +490,76 @@ const provider = defineProvider<SubstrateSandbox, SubstrateConfig>({
 
       getUrl: async () => {
         throw new Error('substrate: ate-env-api does not route HTTP to an environment, so it has no URL');
+      },
+
+      pause: async (sandbox: SubstrateSandbox): Promise<void> => {
+        const { envs } = clients(sandbox.apiAddr);
+        const timeoutMs = Number(process.env.SUBSTRATE_PAUSE_TIMEOUT_MS) || PAUSE_TIMEOUT_MS;
+        await unary(envs, 'SuspendEnvironment', { id: sandbox.id, atespace: sandbox.atespace }, timeoutMs);
+        await waitSuspended(envs, sandbox, timeoutMs);
+      },
+
+      resume: async (sandbox: SubstrateSandbox): Promise<SubstrateSandbox> => {
+        const { procs } = clients(sandbox.apiAddr);
+        const readyTimeout = Number(process.env.SUBSTRATE_READY_TIMEOUT_MS) || 60_000;
+        await waitAwake(procs, sandbox, readyTimeout);
+        return sandbox;
+      },
+
+      filesystem: {
+        readFile: async (sandbox: SubstrateSandbox, filePath: string): Promise<string> => {
+          return readFileGrpc(clients(sandbox.apiAddr).fs, sandbox, filePath);
+        },
+
+        writeFile: async (sandbox: SubstrateSandbox, filePath: string, content: string): Promise<void> => {
+          await writeFileGrpc(clients(sandbox.apiAddr).fs, sandbox, filePath, content);
+        },
+
+        mkdir: async (sandbox: SubstrateSandbox, dirPath: string, runCommand): Promise<void> => {
+          const res = await runCommand(sandbox, `mkdir -p -- ${shellQuote(dirPath)}`);
+          if (res.exitCode !== 0) {
+            throw new Error(`mkdir ${dirPath} failed (exit ${res.exitCode}): ${res.stderr || res.stdout}`);
+          }
+        },
+
+        readdir: async (sandbox: SubstrateSandbox, dirPath: string, runCommand): Promise<FileEntry[]> => {
+          const script =
+            `const fs = require('node:fs'), p = require('node:path');` +
+            `const dir = process.argv[1];` +
+            `const out = fs.readdirSync(dir, { withFileTypes: true }).map((d) => {` +
+            `  const st = fs.lstatSync(p.join(dir, d.name));` +
+            `  return { name: d.name, type: d.isDirectory() ? 'directory' : 'file', size: st.size, mtimeMs: st.mtimeMs };` +
+            `});` +
+            `process.stdout.write(JSON.stringify(out));`;
+          const res = await runCommand(sandbox, `node -e ${shellQuote(script)} -- ${shellQuote(dirPath)}`);
+          if (res.exitCode !== 0) {
+            throw new Error(`readdir ${dirPath} failed (exit ${res.exitCode}): ${res.stderr || res.stdout}`);
+          }
+          const entries = JSON.parse(res.stdout || '[]') as Array<{
+            name: string;
+            type: 'file' | 'directory';
+            size: number;
+            mtimeMs: number;
+          }>;
+          return entries.map((e) => ({
+            name: e.name,
+            type: e.type,
+            size: e.size,
+            modified: new Date(e.mtimeMs),
+          }));
+        },
+
+        exists: async (sandbox: SubstrateSandbox, targetPath: string, runCommand): Promise<boolean> => {
+          const res = await runCommand(sandbox, `test -e ${shellQuote(targetPath)}`);
+          return res.exitCode === 0;
+        },
+
+        remove: async (sandbox: SubstrateSandbox, targetPath: string, runCommand): Promise<void> => {
+          const res = await runCommand(sandbox, `rm -rf -- ${shellQuote(targetPath)}`);
+          if (res.exitCode !== 0) {
+            throw new Error(`remove ${targetPath} failed (exit ${res.exitCode}): ${res.stderr || res.stdout}`);
+          }
+        },
       },
     },
   },

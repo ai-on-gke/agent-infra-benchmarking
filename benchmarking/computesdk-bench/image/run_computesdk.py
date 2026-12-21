@@ -13,10 +13,10 @@
 # limitations under the License.
 
 """The computesdk-bench runner entrypoint: runs ComputeSDK sandbox benchmarks
-(burst_TTI, DAX, Scale, and Tier 1 stealth suites) on Substrate (or cloud
-providers) via ComputeSDK, produces results JSON (and SVG charts where
-supported), writes run.json and computesdk_stats.csv, and uploads all artifacts
-to gs://<REPORT_BUCKET>/<REPORT_PREFIX>/<BENCHMARK_RUN_ID>/<BENCHMARK_REPORT_FOLDER>/.
+(burst_TTI, DAX, Scale, and Stealth suites) on Substrate (or cloud providers)
+via ComputeSDK, produces results JSON (and SVG charts where supported), writes
+run.json and computesdk_stats.csv, and uploads all artifacts to
+gs://<REPORT_BUCKET>/<REPORT_PREFIX>/<BENCHMARK_RUN_ID>/<BENCHMARK_REPORT_FOLDER>/.
 """
 
 import base64
@@ -102,6 +102,16 @@ BENCHMARK_SPECS: dict[str, RunnerBenchmarkSpec] = {
         default_iterations=1,
         high_concurrency=True,
         ready_timeout_ms="240000",
+    ),
+    "pause-resume": RunnerBenchmarkSpec(
+        bench_file="substrate/pause-resume.bench.ts",
+        result_rel="results/sandbox_pause_resume/latest.json",
+        default_iterations=3,
+    ),
+    "fs-api": RunnerBenchmarkSpec(
+        bench_file="substrate/fs-api.bench.ts",
+        result_rel="results/sandbox_fs_api/latest.json",
+        default_iterations=20,
     ),
 }
 
@@ -380,6 +390,55 @@ def generate_stats_csv(benchmark_name: str, results_json_path: Path, out_csv_pat
                         _med(summary, "livenessMs"),
                         _med(summary, "destroyMs"),
                     ])
+            elif bench == "pause-resume":
+                writer.writerow([
+                    "provider", "composite_score", "success_rate", "pause_supported", "pause_model", "same_box",
+                    "create_ms_median", "pause_ms_median", "pause_ms_p95",
+                    "resume_ms_median", "resume_ms_p95", "destroy_ms_median", "total_ms_median",
+                ])
+                for r in results:
+                    summary = r.get("summary", {})
+                    pause_s = summary.get("pauseMs", {}) if isinstance(summary.get("pauseMs"), dict) else {}
+                    resume_s = summary.get("resumeMs", {}) if isinstance(summary.get("resumeMs"), dict) else {}
+                    writer.writerow([
+                        r.get("provider"),
+                        r.get("compositeScore"),
+                        r.get("successRate"),
+                        r.get("pauseSupported"),
+                        r.get("pauseModel"),
+                        r.get("sameBox"),
+                        _med(summary, "createMs"),
+                        pause_s.get("median"),
+                        pause_s.get("p95"),
+                        resume_s.get("median"),
+                        resume_s.get("p95"),
+                        _med(summary, "destroyMs"),
+                        _med(summary, "totalMs"),
+                    ])
+            elif bench == "fs-api":
+                writer.writerow([
+                    "provider", "file_size", "composite_score", "success_rate",
+                    "write_ms_median", "read_ms_median", "delete_ms_median",
+                    "rt_ms_median", "rt_ms_p95", "max_file_bytes", "break_reason",
+                ])
+                for r in results:
+                    summary = r.get("summary", {})
+                    meta = r.get("meta") or {}
+                    size = r.get("fileSize") or ""
+                    rt_s = summary.get(f"size{size}Ms", {}) if isinstance(summary.get(f"size{size}Ms"), dict) else {}
+                    writer.writerow([
+                        r.get("provider"),
+                        size,
+                        r.get("compositeScore"),
+                        r.get("successRate"),
+                        _med(summary, f"size{size}WriteMs"),
+                        _med(summary, f"size{size}ReadMs"),
+                        _med(summary, f"size{size}DeleteMs"),
+                        rt_s.get("median"),
+                        rt_s.get("p95"),
+                        meta.get("maxFileBytes"),
+                        meta.get("breakReason"),
+                    ])
     except Exception as exc:
         print(f"Failed to generate stats CSV: {exc}", file=sys.stderr)
 
@@ -437,7 +496,11 @@ def build_benchmark_plan(
         if spec.ready_timeout_ms:
             env["SUBSTRATE_READY_TIMEOUT_MS"] = base_env.get("SUBSTRATE_READY_TIMEOUT_MS", spec.ready_timeout_ms)
 
-    for env_key, info_key in (("BURST_COUNT", "burst_count"), ("IDLE_MS", "idle_ms")):
+    for env_key, info_key in (
+        ("BURST_COUNT", "burst_count"),
+        ("IDLE_MS", "idle_ms"),
+        ("BENCH_PAUSE_WAIT_MS", "pause_wait_ms"),
+    ):
         if base_env.get(env_key):
             extra_info[info_key] = base_env[env_key]
 

@@ -64,6 +64,7 @@ KEYS = {
     "iterations",
     "concurrency",
     "pause-ms",
+    "pause-wait-ms",
     "burst-count",
     "idle-ms",
     "actor-memory",
@@ -81,7 +82,11 @@ TIER1_STEALTH_BENCHMARKS = (
     "cpu-burst",
     "burst-tti-1k",
 )
-BENCHMARKS = ("burst-tti", "burst_tti", "dax", "scale", *TIER1_STEALTH_BENCHMARKS)
+TIER2_STEALTH_BENCHMARKS = (
+    "pause-resume",
+    "fs-api",
+)
+BENCHMARKS = ("burst-tti", "burst_tti", "dax", "scale", *TIER1_STEALTH_BENCHMARKS, *TIER2_STEALTH_BENCHMARKS)
 BURST_CONFIG_BENCHMARKS = ("burst-survival", "burst-tti-1k")
 HIGH_CONCURRENCY_BENCHMARKS = ("scale", "burst-tti-1k")
 DEFAULT_ITERATIONS = {
@@ -93,6 +98,8 @@ DEFAULT_ITERATIONS = {
     "os-capabilities": 3,
     "cpu-burst": 5,
     "burst-tti-1k": 1,
+    "pause-resume": 3,
+    "fs-api": 20,
 }
 DEFAULT_CONCURRENCY = {
     "burst-tti": 3,
@@ -102,6 +109,7 @@ DEFAULT_ACTOR_MEMORY = {
     "dax": "16Gi",
     "scale": "256Mi",
     "burst-tti-1k": "256Mi",
+    "fs-api": "4Gi",
 }
 DEFAULT_ACTOR_CPU = {
     "dax": "4",
@@ -214,6 +222,12 @@ def check_case(name: str, case: dict, deploy_workloads: bool = True) -> dict:
             )
         if not whole(options["idle-ms"], 0):
             raise ValueError(f"case {name}'s `{TYPE}.idle-ms` must be a whole number >= 0")
+
+    if "pause-wait-ms" in options:
+        if normalized_bench != "pause-resume":
+            raise ValueError(f"case {name}'s `{TYPE}.pause-wait-ms` is only valid for the `pause-resume` benchmark")
+        if not whole(options["pause-wait-ms"], 0):
+            raise ValueError(f"case {name}'s `{TYPE}.pause-wait-ms` must be a whole number >= 0")
 
     if provider == "substrate" and control_plane(case) != SUBSTRATE:
         raise ValueError(f"case {name}'s substrate provider needs `{TYPE}.{INSTALL}.{SUBSTRATE}.{SANDBOX_CLASS}`")
@@ -654,6 +668,8 @@ def run(
         extra_env["BURST_COUNT"] = str(options["burst-count"])
     if "idle-ms" in options:
         extra_env["IDLE_MS"] = str(options["idle-ms"])
+    if "pause-wait-ms" in options:
+        extra_env["BENCH_PAUSE_WAIT_MS"] = str(options["pause-wait-ms"])
 
     pause_note = f", pause_ms: {options['pause-ms']}" if benchmark == "scale" else ""
     burst_note = "".join(f", {k.lower()}: {v}" for k, v in extra_env.items())

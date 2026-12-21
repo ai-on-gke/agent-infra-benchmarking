@@ -1,6 +1,6 @@
-# ComputeSDK Benchmarks (burst_TTI, DAX, Scale & Tier 1 Stealth)
+# ComputeSDK Benchmarks (burst_TTI, DAX, Scale & Stealth)
 
-This suite integrates the `burst_TTI`, `DAX`, `Scale`, and Tier 1 Stealth sandbox benchmarks from upstream ComputeSDK into the scenario-runner infrastructure.
+This suite integrates the `burst_TTI`, `DAX`, `Scale`, and Stealth sandbox benchmarks from upstream ComputeSDK into the scenario-runner infrastructure.
 
 ---
 
@@ -41,6 +41,11 @@ All Tier 1 stealth suites use the standard `create` → `runCommand` → `destro
 - **CPU Burst** (`cpu-burst` / `sandbox-cpu-burst.bench.ts`): over-tasks a 1 vCPU / 2 GiB sandbox with worker threads to measure CPU delivery and burst headroom.
 - **Burst TTI 1k** (`burst-tti-1k` / `sandbox-burst-tti-1k.bench.ts`): launches 1,000 sandboxes in one concurrent wave, runs `node -v`, holds the full fleet for 60s, checks liveness across all boxes, and tears them down.
 
+### Tier 2 Stealth Sandbox Benchmarks (`benchmarks/stealth/sandbox/`)
+These use Substrate's `SuspendEnvironment` (`pause`/`resume`) and streaming `FileSystemService` (`filesystem`) RPCs wired into `image/substrate/substrate.ts`:
+- **Pause Resume** (`pause-resume` / `sandbox-pause-resume.bench.ts`): creates a sandbox, writes a marker file under `/workspace`, suspends the running actor (`SuspendEnvironment`), resumes the same actor, and verifies the marker and box identity survived.
+- **Filesystem API Throughput** (`fs-api` / `sandbox-fs-api.bench.ts`): sweeps write/read/verify/delete across 40 KiB, 1 MiB, 16 MiB, 64 MiB, and 128 MiB payloads (4 rounds × 5 sizes = 20 tasks) over gRPC `FileSystemService`.
+
 ---
 
 ## 2. Running Scenarios
@@ -61,6 +66,8 @@ All Tier 1 stealth suites use the standard `create` → `runCommand` → `destro
 ./benchmarking/tools/run --dev-infra computesdk-dev --scenario os-capabilities
 ./benchmarking/tools/run --dev-infra computesdk-dev --scenario cpu-burst
 ./benchmarking/tools/run --dev-infra computesdk-dev --scenario burst-tti-1k
+./benchmarking/tools/run --dev-infra computesdk-dev --scenario pause-resume
+./benchmarking/tools/run --dev-infra computesdk-dev --scenario fs-api
 ```
 
 ---
