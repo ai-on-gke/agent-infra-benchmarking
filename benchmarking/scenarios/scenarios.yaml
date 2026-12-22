@@ -225,11 +225,18 @@ suites:
   bare-metal:
   - glutton-substrate-gvisor-1node
   - glutton-substrate-microvm-1node
-  # substrate-bench-staging's: dummy, which creates no cluster, and
-  # glutton-single, one glutton run.
+  # substrate-bench-staging's: dummy, which creates no cluster, glutton-single,
+  # one glutton run, and the ComputeSDK cases that fit the project's C3 quota,
+  # which scale-10000 and scale-100000 don't.
   staging:
   - dummy
   - glutton-single
+  - burst-tti-100
+  - burst-tti-6
+  - dax
+  - scale-10
+  - scale-100
+  - scale-1000
 
 cases:
   # Each workload at 300 VUs (virtual users) on 300 workers over 30 nodes for

@@ -109,7 +109,7 @@ or dropped from a schedule by editing the suite, with no Terraform apply.
 |---|---|---|---|
 | [`substrate-bench-auto`](automation-infra/deployments/substrate-bench-auto/README.md) | 03:00, 09:00, 15:00, 21:00 | `nightly` | The six 30-node cases above and `dummy`; about 3 hours |
 | `substrate-bench-auto-cleanup` | 15:00 daily | | Destroys what a killed execution left |
-| [`substrate-bench-staging`](automation-infra/deployments/substrate-bench-staging/) | 04:00 daily | `staging` | `dummy` and `glutton-single`, for trying changes to the job before `main` |
+| [`substrate-bench-staging`](automation-infra/deployments/substrate-bench-staging/) | 04:00 daily | `staging` | `dummy`, `glutton-single` and the ComputeSDK cases up to `scale-1000`, for trying changes to the job before `main` |
 | [`substrate-bench-metal`](automation-infra/deployments/substrate-bench-metal/) | 01:00 daily | `bare-metal` | The two 1-node bare-metal cases, in `us-east1`, apart from the nightly, as a bare-metal machine can take hours to get |
 | [`substrate-bench-east4`](automation-infra/deployments/substrate-bench-east4/) | 13:00 daily | `bare-metal` | The same cases in `us-east4`, for a second chance a day at a free machine |
 | [`substrate-bench-europe`](automation-infra/deployments/substrate-bench-europe/) | 07:00 daily | `bare-metal` | The same cases in `europe-west1`, for a third chance a day |
