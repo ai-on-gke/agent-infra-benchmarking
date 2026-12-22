@@ -239,6 +239,39 @@ class CaseChecks(unittest.TestCase):
         args = locust.master_args(case["locust"])
         self.assertEqual(args[args.index("--expect-workers") + 1], "3")
 
+    def test_early_master_waits_longer_for_its_workers(self):
+        options = check("c", GLUTTON)["locust"]
+        args = locust.master_args(options, locust.EXPECT_WORKERS_MAX_WAIT_SECS)
+        self.assertEqual(args[args.index("--expect-workers-max-wait") + 1], "1800")
+        self.assertEqual(locust.master_args(options)[args.index("--expect-workers-max-wait") + 1], "300")
+
+    def test_master_manifest_takes_run_info_from_a_configmap(self):
+        values = {
+            "LOCUST_IMAGE": "i", "BENCHMARK_RUNNER_KSA": "k", "BENCHMARK_RUN_ID": "r",
+            "BENCHMARK_RECORD_NAME": "glutton", "BENCHMARK_CASE": "glutton", "BENCHMARK_PROVIDER": "p",
+            "BENCHMARK_REPEAT": "0", "MAX_FAILURE_RATIO": "0.01", "BENCHMARK_ONLY_SUMMARY": "false",
+            "BENCHMARK_REPORT_BUCKET": "b", "BENCHMARK_REPORT_PREFIX": "reports", "LOCUST_WORKERS": "1",
+            "LOCUST_MASTER_ARGS": "[]", "BOOMER_IMAGE": "i", "BOOMER_WORKER_ARGS": "[]",
+            "BOOMER_VOLUME_MOUNTS": "", "BOOMER_VOLUMES": "", "BOOMER_RBAC": "",
+        }  # fmt: skip
+        manifest = locust.render("master-job.yaml", values)
+        self.assertIn("BENCHMARK_RUN_INFO_FILE", manifest)
+        self.assertIn("name: benchmark-run-info", manifest)
+        self.assertIn("optional: true", manifest)
+        self.assertNotIn("${BENCHMARK_RUN_INFO}", manifest)
+
+
+    def test_worker_manifest_token_automount_only_when_the_worker_needs_it(self):
+        values = {
+            "LOCUST_WORKERS": "1", "BENCHMARK_RUN_ID": "r", "BENCHMARK_RECORD_NAME": "glutton",
+            "BENCHMARK_PROVIDER": "p", "BENCHMARK_RUNNER_KSA": "k", "BOOMER_IMAGE": "i",
+            "BOOMER_WORKER_ARGS": "[]", "BOOMER_VOLUME_MOUNTS": "", "BOOMER_VOLUMES": "", "BOOMER_RBAC": "",
+        }  # fmt: skip
+        off = locust.render("worker-job.yaml", {**values, "BOOMER_AUTOMOUNT": "      automountServiceAccountToken: false"})
+        self.assertIn("automountServiceAccountToken: false", off)
+        on = locust.render("worker-job.yaml", {**values, "BOOMER_AUTOMOUNT": ""})
+        self.assertNotIn("automountServiceAccountToken", on)
+
     def test_runworkload_by_default(self):
         options = check("c", GLUTTON)["locust"]
         self.assertEqual(options["user-class"], "runworkload")

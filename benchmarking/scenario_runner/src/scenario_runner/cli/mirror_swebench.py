@@ -59,8 +59,10 @@ def authenticate_ar(crane: str, dest_repo: str) -> None:
     if token_proc.returncode != 0 or not token_proc.stdout.strip():
         raise RuntimeError("Failed to get gcloud access token. Please run 'gcloud auth login'.")
     token = token_proc.stdout.strip()
+    # On stdin, not in argv, where any local process could read it.
     proc = subprocess.run(
-        [crane, "auth", "login", host, "-u", "oauth2accesstoken", "-p", token],
+        [crane, "auth", "login", host, "-u", "oauth2accesstoken", "--password-stdin"],
+        input=token,
         capture_output=True,
         text=True,
     )
@@ -95,7 +97,8 @@ def authenticate_dockerhub(crane: str, user: str | None = None, token: str | Non
         return
 
     proc = subprocess.run(
-        [crane, "auth", "login", "index.docker.io", "-u", user, "-p", token],
+        [crane, "auth", "login", "index.docker.io", "-u", user, "--password-stdin"],
+        input=token,
         capture_output=True,
         text=True,
     )

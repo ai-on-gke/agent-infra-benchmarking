@@ -52,6 +52,16 @@ CYCLE_ROWS = ("CycleTime", "CycleCEL", "TaskWallClock")
 START_ROWS = ("CreateAtespace", "CreateActor", "CreateActorEgressPolicy")
 
 
+def passed_run_info() -> dict:
+    """What the scenario-runner passed in: the JSON in BENCHMARK_RUN_INFO_FILE
+    when the master Job mounts it (applied after the Job, so the Job can start
+    before the runner has collected it), else the base64 BENCHMARK_RUN_INFO."""
+    path = os.environ.get("BENCHMARK_RUN_INFO_FILE")
+    if path and Path(path).is_file():
+        return json.loads(Path(path).read_text())
+    return json.loads(base64.b64decode(os.environ.get("BENCHMARK_RUN_INFO", "")))
+
+
 def write_reports(csv_prefix: Path, started: float) -> None:
     """Writes the reports Prometheus holds the data of, once the run's last
     scrape is in. Each is a by-product of the run rather than its verdict, so
@@ -61,7 +71,7 @@ def write_reports(csv_prefix: Path, started: float) -> None:
     run_id, test_case = os.environ.get("BENCHMARK_RUN_ID", ""), os.environ.get("BENCHMARK_TEST_CASE", "")
     worker_count = None
     try:
-        passed = json.loads(base64.b64decode(os.environ.get("BENCHMARK_RUN_INFO", "")))
+        passed = passed_run_info()
         worker_count = (
             (((passed.get("case") or {}).get("locust") or {}).get("workers") or {}).get("count")
             or ((passed.get("worker_pool") or {}).get("spec") or {}).get("replicas")
@@ -148,13 +158,18 @@ def iso(t: float) -> str:
     return datetime.datetime.fromtimestamp(t, datetime.timezone.utc).isoformat()
 
 
-def write_run_json(csv_prefix: Path, started: float, ended: float, status: int, failures: dict | None) -> None:
+def write_run_json(
+    csv_prefix: Path, started: float, ended: float, status: int, failures: dict | None, load_secs: float | None = None
+) -> None:
     """Writes run.json and its README.md beside the reports: how the run went,
     followed by what the scenario-runner passed in BENCHMARK_RUN_INFO. The
-    charts read the steady-state window and the repeat from it."""
+    charts read the steady-state window and the repeat from it. started and
+    ended are wall-clock (the run's timestamps, and the Prometheus windows'
+    elsewhere); load_secs, when given, is the load's duration measured
+    monotonically, so a clock step cannot skew it."""
     try:
-        passed = json.loads(base64.b64decode(os.environ.get("BENCHMARK_RUN_INFO", "")))
-    except ValueError as exc:
+        passed = passed_run_info()
+    except (ValueError, OSError) as exc:
         passed = {"run_info_errors": {"BENCHMARK_RUN_INFO": f"cannot decode it: {exc}"}}
     try:
         steady = json.loads(Path(f"{csv_prefix}_steady_window.json").read_text())
@@ -176,6 +191,12 @@ def write_run_json(csv_prefix: Path, started: float, ended: float, status: int, 
         "master_args": sys.argv[1:],
         **passed,
     }
+    # The load's own duration, beside the phases the runner timed before it
+    # (passed in, so later than this key in the dict above): the runner
+    # patches in the cleanup and destroy phases after the run.
+    phases = dict(passed.get("phases") or {})
+    phases["load_secs"] = round(load_secs if load_secs is not None else ended - started, 3)
+    info["phases"] = phases
     report_dir = csv_prefix.parent
     (report_dir / "run.json").write_text(json.dumps(info, indent=2) + "\n")
     try:
@@ -217,6 +238,7 @@ def main() -> int:
     # locust does not create the folder its CSVs go in.
     report_dir.mkdir(parents=True, exist_ok=True)
     started = time.time()
+    started_mono = time.monotonic()
     locust = subprocess.Popen([sys.executable, "-m", "locust", *sys.argv[1:]])
     if received:
         locust.send_signal(received[0])
@@ -225,6 +247,7 @@ def main() -> int:
         status = 128 - status
     print(f"locust exited with {status}", flush=True)
     ended = time.time()
+    load_secs = time.monotonic() - started_mono
 
     write_reports(csv_prefix, started)
     failures = count_failures(csv_prefix)
@@ -233,7 +256,7 @@ def main() -> int:
         status = 128 + received[0]
     elif status == 0 and not within_limits(failures, max_ratio):
         status = TOO_MANY_FAILURES_EXIT
-    write_run_json(csv_prefix, started, ended, status, failures)
+    write_run_json(csv_prefix, started, ended, status, failures, load_secs)
 
     if not bucket:
         print(f"REPORT_BUCKET is empty; the reports stay in {report_dir} on the pod.", flush=True)

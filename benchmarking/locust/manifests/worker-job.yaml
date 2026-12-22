@@ -53,10 +53,12 @@ spec:
       # RoleBinding below lets it read the endpoints the worker's k8s:/// ateapi
       # target resolves through.
       serviceAccountName: ${BENCHMARK_RUNNER_KSA}
+${BOOMER_AUTOMOUNT}
       containers:
       - name: boomer
         image: ${BOOMER_IMAGE}
-        imagePullPolicy: Always
+        # Digest-pinned by the runner: a cached copy on the node is that image.
+        imagePullPolicy: IfNotPresent
         # The master's address, the user class and the test case's worker
         # flags; the image's entrypoint is boomer-worker.
         args: ${BOOMER_WORKER_ARGS}

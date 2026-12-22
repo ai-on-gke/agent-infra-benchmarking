@@ -174,6 +174,7 @@ resource "google_storage_bucket" "this" {
   storage_class               = var.bucket_storage_class
   force_destroy               = var.bucket_force_destroy
   uniform_bucket_level_access = true
+  public_access_prevention    = "enforced"
 
   # Substrate writes a snapshot on every suspend and deletes the ones nothing
   # refers to, so with GCS's default seven days of soft delete most of what
@@ -274,6 +275,7 @@ resource "google_storage_bucket" "assets" {
 
   force_destroy               = var.bucket_force_destroy
   uniform_bucket_level_access = true
+  public_access_prevention    = "enforced"
 
   depends_on = [google_project_service.this]
 }

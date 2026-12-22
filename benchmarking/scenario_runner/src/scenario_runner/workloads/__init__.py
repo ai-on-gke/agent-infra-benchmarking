@@ -19,6 +19,7 @@ deletes them."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import shutil
@@ -189,6 +190,88 @@ def delete_template(ate: KubectlAte, name: str, atespace: str = ATESPACE) -> Non
     subprocess.run(ate("delete", "actor-template", name, "-a", atespace), capture_output=True)
 
 
+def golden_tag(template: dict) -> str | None:
+    """The golden snapshot's tag name in a deployed template's status, or
+    None while the controller has not published one."""
+    golden = ((template.get("status") or {}).get("goldenSnapshotStatus") or {})
+    return (golden.get("goldenTag") or {}).get("name") or None
+
+
+def _get_template(ate: KubectlAte, name: str, atespace: str) -> tuple[dict | None, str]:
+    """The deployed template, or (None, why it could not be read)."""
+    proc = subprocess.run(ate("get", "actor-template", name, "-a", atespace, "-o", "json"),
+                          capture_output=True, text=True)
+    if proc.returncode != 0:
+        return None, proc.stderr.strip()
+    try:
+        return json.loads(proc.stdout), ""
+    except ValueError:
+        return None, f"unreadable output: {proc.stdout.strip()}"
+
+
+def wait_golden_snapshots(
+    ate: KubectlAte,
+    cluster: Cluster,
+    names: list[str],
+    timeout: int,
+    atespace: str = ATESPACE,
+    pool: tuple[str, str] = (NAMESPACE, worker_pool.NAME),
+) -> None:
+    """Ready once the controller publishes every golden tag, which is when an
+    actor can be restored from it; the snapshot existing is not enough. All
+    are polled in one loop, so a slow one does not delay noticing another's
+    readiness or failure. pool is the namespace and name of the WorkerPool
+    the golden actors run on."""
+    started = time.monotonic()
+    pending: dict[str, dict] = {
+        name: {"status": None, "error": "", "next_report": started + PROGRESS_EVERY_SECS} for name in names
+    }
+    while pending and (elapsed := int(time.monotonic() - started)) < timeout:
+        for name in list(pending):
+            state = pending[name]
+            template, error = _get_template(ate, name, atespace)
+            if template is not None:
+                state["error"] = ""
+                state["status"] = template.get("status") or {}
+                golden = state["status"].get("goldenSnapshotStatus") or {}
+                if golden_tag(template):
+                    tag = (golden.get("goldenTag") or {})["name"]
+                    log(f"  {name}: golden snapshot ready after {elapsed}s, tag {golden['goldenTag'].get('atespace', '')}/{tag}")
+                    del pending[name]
+                    continue
+                if golden.get("errorMessage"):
+                    raise WorkloadError(f"actor template {atespace}/{name} failed: {golden['errorMessage']}")
+            else:
+                # Kept, or a get failing every time looks like a slow snapshot.
+                state["error"] = error
+            if time.monotonic() >= state["next_report"]:
+                if state["error"]:
+                    log(f"  {name}: {elapsed}s/{timeout}s, get failing: {state['error']}")
+                else:
+                    due = (state["status"] or {}).get("goldenSnapshotStatus", {}).get("takeGoldenSnapshotAt")
+                    log(f"  {name}: {elapsed}s/{timeout}s, no golden snapshot yet{f' (due at {due})' if due else ''}")
+                state["next_report"] += PROGRESS_EVERY_SECS
+        if pending:
+            time.sleep(POLL_SECS)
+
+    if not pending:
+        return
+    name, state = next(iter(pending.items()))
+    if state["error"]:
+        log(f"  {name}: every get failed, the last with: {state['error']}", "ERROR")
+    elif state["status"] is not None:
+        log(f"  {name}: neither a snapshot nor an error; last status: {json.dumps(state['status'])}", "ERROR")
+    # The golden actors' snapshots are published as tags under the bucket.
+    namespace, pool_name = pool
+    waiting = f" (also waiting: {', '.join(pending)})" if len(pending) > 1 else ""
+    raise WorkloadError(
+        f"no golden snapshot of {atespace}/{name} within {timeout}s{waiting}; check that gs://{cluster.bucket}/ exists"
+        f" and the workers can write to it, then the workers: kubectl get pods -n {namespace}"
+        f" --kubeconfig={cluster.kubeconfig}; kubectl logs -n {namespace} deployment/{pool_name} --tail=50"
+        f" --kubeconfig={cluster.kubeconfig}"
+    )
+
+
 def wait_golden_snapshot(
     ate: KubectlAte,
     cluster: Cluster,
@@ -197,53 +280,21 @@ def wait_golden_snapshot(
     atespace: str = ATESPACE,
     pool: tuple[str, str] = (NAMESPACE, worker_pool.NAME),
 ) -> None:
-    """Ready once the controller publishes the golden tag, which is when an
-    actor can be restored from it; the snapshot existing is not enough. pool is
-    the namespace and name of the WorkerPool the golden actor runs on."""
-    started = time.monotonic()
-    next_report = started + PROGRESS_EVERY_SECS
-    status, error = None, ""
-    while (elapsed := int(time.monotonic() - started)) < timeout:
-        get = ate("get", "actor-template", name, "-a", atespace, "-o", "json")
-        proc = subprocess.run(get, capture_output=True, text=True)
-        try:
-            template = json.loads(proc.stdout) if proc.returncode == 0 else None
-        except ValueError:
-            template, proc.stderr = None, f"unreadable output: {proc.stdout.strip()}"
-        if template is not None:
-            error = ""
-            status = template.get("status") or {}
-            golden = status.get("goldenSnapshotStatus") or {}
-            tag = golden.get("goldenTag") or {}
-            if tag.get("name"):
-                log(f"  {name}: golden snapshot ready after {elapsed}s, tag {tag.get('atespace', '')}/{tag['name']}")
-                return
-            if golden.get("errorMessage"):
-                raise WorkloadError(f"actor template {atespace}/{name} failed: {golden['errorMessage']}")
-        else:
-            # Kept, or a get failing every time looks like a slow snapshot.
-            error = proc.stderr.strip()
-        if time.monotonic() >= next_report:
-            if error:
-                log(f"  {name}: {elapsed}s/{timeout}s, get failing: {error}")
-            else:
-                due = (status or {}).get("goldenSnapshotStatus", {}).get("takeGoldenSnapshotAt")
-                log(f"  {name}: {elapsed}s/{timeout}s, no golden snapshot yet{f' (due at {due})' if due else ''}")
-            next_report += PROGRESS_EVERY_SECS
-        time.sleep(POLL_SECS)
+    wait_golden_snapshots(ate, cluster, [name], timeout, atespace, pool)
 
-    if error:
-        log(f"  every get failed, the last with: {error}", "ERROR")
-    elif status is not None:
-        log(f"  neither a snapshot nor an error; last status: {json.dumps(status)}", "ERROR")
-    # The golden actor's snapshot is published as a tag under the bucket.
-    namespace, pool_name = pool
-    raise WorkloadError(
-        f"no golden snapshot of {atespace}/{name} within {timeout}s; check that gs://{cluster.bucket}/ exists"
-        f" and the workers can write to it, then the workers: kubectl get pods -n {namespace}"
-        f" --kubeconfig={cluster.kubeconfig}; kubectl logs -n {namespace} deployment/{pool_name} --tail=50"
-        f" --kubeconfig={cluster.kubeconfig}"
-    )
+
+def deployment_key(manifests: dict[str, str], sandbox_class: str, recording: str | None, replay_timing: str) -> str:
+    """What a deploy() on this cluster can reuse: the hash of the resolved
+    manifests (every image in them pinned by digest, the actor memory and
+    timeouts rendered in), the sandbox class, and mock-llm's recording.
+    Anything that changes what an actor runs changes this key."""
+    payload = {
+        "manifests": {name: hashlib.sha256(manifest.encode()).hexdigest() for name, manifest in sorted(manifests.items())},
+        "sandbox_class": sandbox_class,
+        "recording": recording,
+        "replay_timing": replay_timing,
+    }
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
 
 
 def deploy(
@@ -260,7 +311,14 @@ def deploy(
 ) -> None:
     """image_repo holds the workload images built from this tree. otlp is where an instrumented actor sends its telemetry; by
     default the control plane's endpoint. workload_timeout is the case's, which openclaw's actors end a turn before.
-    recording is what mock-llm replays, at replay_timing (openclaw.deploy_mock_llm)."""
+    recording is what mock-llm replays, at replay_timing (openclaw.deploy_mock_llm).
+
+    On a cluster this process already deployed exactly these templates on
+    (a warm-up and its repeats share one), they and their golden snapshots
+    are reused instead of deleted and recreated: the key is deployment_key,
+    verified against the templates the cluster still holds. The WorkerPool
+    is not reused with them -- locust recreates it per run, so no repeat
+    starts on workers the last one warmed."""
     if not names:
         raise ValueError("no workload template to deploy")
     check_templates(names)
@@ -273,20 +331,44 @@ def deploy(
         f" actor_memory={actor_memory} for {', '.join(sized) or 'none of them'}, actor_cpu={ACTOR_CPU},"
         f" otlp_endpoint={otlp}, snapshots=gs://{cluster.bucket}/{substrate.SNAPSHOT_PREFIX}/, substrate={substrate.revision()})"
     )
-    if MOCK_LLM_TEMPLATES & set(names):
-        openclaw.deploy_mock_llm(cluster, image_repo, timeout, recording, replay_timing)
+    manifests = {
+        name: substrate.resolve(
+            cluster, render_template(cluster, name, actor_memory, otlp, image_repo, workload_timeout)
+        )
+        for name in names
+    }
+    mock_llm = bool(MOCK_LLM_TEMPLATES & set(names))
+    key = deployment_key(manifests, sandbox_class, recording if mock_llm else None,
+                         replay_timing if mock_llm else "")
+    cached = cluster.deployed_workloads if isinstance(cluster.deployed_workloads, dict) else {}
 
     with kubectl_ate(cluster) as ate:
+        if cached.get("key") == key and cached.get("names") == tuple(names):
+            # Reused only while every template is still there, golden tag
+            # published; anything else falls through to a full deploy.
+            reusable = True
+            for name in names:
+                template, _ = _get_template(ate, name, ATESPACE)
+                golden = ((template or {}).get("status") or {}).get("goldenSnapshotStatus") or {}
+                if template is None or not golden_tag(template) or golden.get("errorMessage"):
+                    reusable = False
+                    break
+            if reusable:
+                log(f"workloads: reusing {', '.join(names)} as deployed on this cluster (unchanged)")
+                return
+            log(f"workloads: {', '.join(names)} no longer usable as deployed, deploying again")
+        if mock_llm:
+            openclaw.deploy_mock_llm(cluster, image_repo, timeout, recording, replay_timing)
         ensure_atespace(ate, ATESPACE)
         for name in names:
             # Templates are immutable, and the endpoint and class change between
             # runs. Deleting one also deletes its golden actor and snapshot.
             delete_template(ate, name)
-            manifest = render_template(cluster, name, actor_memory, otlp, image_repo, workload_timeout)
-            stream(ate("create", "actor-template", "-f", "-"), input=substrate.resolve(cluster, manifest))
-        for i, name in enumerate(names, 1):
-            log(f"workloads: [{i}/{len(names)}] waiting for the {ATESPACE}/{name} golden snapshot (timeout {timeout}s)")
-            wait_golden_snapshot(ate, cluster, name, timeout)
+            stream(ate("create", "actor-template", "-f", "-"), input=manifests[name])
+        log(f"workloads: waiting for the {ATESPACE} golden snapshots of {', '.join(names)} (timeout {timeout}s)")
+        wait_golden_snapshots(ate, cluster, names, timeout)
+    if isinstance(cluster.deployed_workloads, dict):
+        cluster.deployed_workloads.update({"key": key, "names": tuple(names)})
     log(f"workloads: all {len(names)} golden snapshots ready")
 
 

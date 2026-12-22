@@ -1,8 +1,10 @@
+import atexit
 import base64
 import json
 import os
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.request
@@ -15,6 +17,25 @@ GATEWAY_TOKEN = os.environ.get("OPENCLAW_GATEWAY_TOKEN", "benchmark-token")
 BASE_DIR = "/tmp/openclaw_home"
 CONFIG_PATH = os.path.join(BASE_DIR, "openclaw.json")
 
+
+def write_key_file(key_b64: str) -> str:
+    """Writes a GCP service-account key to a private temp file (0600, deleted
+    at exit): still needed by the non-mock path's Vertex calls, but the
+    actor's own tool code must not be able to read the key material."""
+    fd, path = tempfile.mkstemp(prefix="gcp_key_", suffix=".json")
+    try:
+        os.write(fd, base64.b64decode(key_b64))
+    finally:
+        os.close(fd)
+
+    def cleanup() -> None:
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
+
+    atexit.register(cleanup)
+    return path
 
 class _LoopbackWarmupHandler(BaseHTTPRequestHandler):
     """Temporary loopback SSE responder used strictly during container boot to warm
@@ -130,10 +151,7 @@ def _setup_openclaw_config():
     else:
         model_name = "google-vertex/gemini-2.5-flash-lite"
         if "GCP_SA_KEY_B64" in env and env["GCP_SA_KEY_B64"]:
-            key_path = "/tmp/gcp_key.json"
-            with open(key_path, "wb") as f:
-                f.write(base64.b64decode(env["GCP_SA_KEY_B64"]))
-            os.environ["GOOGLE_APPLICATION_CREDENTIALS"] = key_path
+            os.environ["GOOGLE_APPLICATION_CREDENTIALS"] = write_key_file(env["GCP_SA_KEY_B64"])
         config["models"] = {
             "providers": {
                 "warmup-provider": warmup_provider,

@@ -50,7 +50,8 @@ spec:
       containers:
       - name: locust
         image: ${LOCUST_IMAGE}
-        imagePullPolicy: Always
+        # Digest-pinned by the runner: a cached copy on the node is that image.
+        imagePullPolicy: IfNotPresent
         # The load, from the test case; the image's entrypoint runs locust.
         args: ${LOCUST_MASTER_ARGS}
         env:
@@ -77,13 +78,19 @@ spec:
           value: "${MAX_FAILURE_RATIO}"
         # What the scenario-runner knows about the run (the case, the cluster
         # and nodes, the templates, the images by digest, the commits), as
-        # base64 JSON. run_master.py writes it into run.json.
-        - name: BENCHMARK_RUN_INFO
-          value: "${BENCHMARK_RUN_INFO}"
+        # JSON in the benchmark-run-info ConfigMap below, applied after this
+        # Job so the Job (and its image pull) can start before the runner
+        # collects it. run_master.py reads it at the run's end into run.json.
+        - name: BENCHMARK_RUN_INFO_FILE
+          value: "/run/benchmark-run-info/run.json"
         # locust's own --only-summary. "false" is spelled out because locust
         # rejects an empty value instead of reading it as unset.
         - name: LOCUST_ONLY_SUMMARY
           value: "${BENCHMARK_ONLY_SUMMARY}"
+        volumeMounts:
+        - name: run-info
+          mountPath: /run/benchmark-run-info
+          readOnly: true
         ports:
         - name: locust-master
           containerPort: 5557
@@ -99,6 +106,12 @@ spec:
           requests:
             cpu: "1"
             memory: "512Mi"
+      volumes:
+      # Optional, as the ConfigMap is applied after this Job (see above).
+      - name: run-info
+        configMap:
+          name: benchmark-run-info
+          optional: true
 ---
 # The account both Jobs run as. Here rather than in worker-job.yaml because this
 # Job is applied first. benchmarking/scenarios/infra/clusters/common grants

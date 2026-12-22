@@ -20,12 +20,13 @@ import json
 import subprocess
 import threading
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterator
 
 from ..log import log
+from ..phases import Recorder
 from ..process import output, stream
 from .terraform import STOCKOUT_MARKERS
 
@@ -187,6 +188,11 @@ class Cluster:
 
     outputs: dict
     kubeconfig: Path
+    # The run phases timed on this cluster (see phases.py), and the key of
+    # the workload templates last deployed on it (see workloads.deploy):
+    # neither is part of what the cluster is, so neither compares.
+    phases: Recorder = field(default_factory=Recorder, compare=False, repr=False)
+    deployed_workloads: dict = field(default_factory=dict, compare=False, repr=False)
 
     @property
     def name(self) -> str:

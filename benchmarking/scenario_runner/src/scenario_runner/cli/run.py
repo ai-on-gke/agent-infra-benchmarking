@@ -35,6 +35,7 @@ import re
 import signal
 import subprocess
 import sys
+import time
 from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
@@ -51,6 +52,7 @@ from ..infra.cluster import Cluster, PoolStockout, default_zone
 from ..infra.cluster_configs import execution, from_record, to_record
 from ..infra.deployment import RUNNER_INFRA_DIR, Deployment, DestroyFailed, GcsDeployment
 from ..log import ON_CLOUD_RUN, log
+from ..phases import around
 from ..process import failure
 from ..reports import summary
 from ..scenarios.bare_metal import BARE_METAL
@@ -668,12 +670,13 @@ def run_on_dev_infra(args: argparse.Namespace, cases: dict[str, dict]) -> list[s
 
     def run(name: str, case: dict, _: Cluster | None) -> None:
         nonlocal record
-        if control_plane(case) == AGENT_SANDBOX:
-            record = dev_infra.install_agent_sandbox(record)
-        elif control_plane(case) == SUBSTRATE:
-            builder.renew_logins()
-            record = dev_infra.install_substrate(record, sandbox_class(case) == "microvm")
-            substrate.tune_podcert(cluster, podcert(case))
+        with around(cluster.phases, "install"):
+            if control_plane(case) == AGENT_SANDBOX:
+                record = dev_infra.install_agent_sandbox(record)
+            elif control_plane(case) == SUBSTRATE:
+                builder.renew_logins()
+                record = dev_infra.install_substrate(record, sandbox_class(case) == "microvm")
+                substrate.tune_podcert(cluster, podcert(case))
         run_repeats(
             name,
             case,
@@ -733,6 +736,9 @@ def run_on_own_infra(args: argparse.Namespace, cases: dict[str, dict]) -> list[s
         pulls = pulls_images(case)
         repository = images.repository_name(args.image_repo) if pulls else None
         applied = None
+        # Timed in attempt, recorded on the cluster it makes: the phases of
+        # run.json (see phases.py). A stockout's failed attempts count too.
+        apply_secs = [0.0]
 
         def attempt(placement: dict | None, last: bool) -> None:
             nonlocal applied
@@ -743,26 +749,49 @@ def run_on_own_infra(args: argparse.Namespace, cases: dict[str, dict]) -> list[s
                 log(f"{key}: sandboxed pool on {placement['machine-type']} in {placement['zone']}")
                 cluster_name = case_vars[key]["default_resource_name"]
                 stockout = PoolStockout(args.project_id, placement["zone"], cluster_name, give_up=not last)
-            stack.enter_context(case_infra.applied(retry_stockout=last, stockout=stockout))
+            started = time.monotonic()
+            try:
+                stack.enter_context(case_infra.applied(retry_stockout=last, stockout=stockout))
+            finally:
+                apply_secs[0] += time.monotonic() - started
             applied = case_infra
 
-        with ExitStack() as stack:
+        stack = ExitStack()
+        cluster = None
+        try:
             if case[BARE_METAL]:
                 current_placement = on_placements(key, args.placements, attempt, current_placement)
             else:
                 attempt(None, True)
             cluster = Cluster(applied.outputs(), applied.data / "kubeconfig")
-            try:
+            cluster.phases.record("cluster_apply", apply_secs[0])
+            with around(cluster.phases, "install"):
                 if control_plane(case) == AGENT_SANDBOX:
                     agent_sandbox.install(cluster)
                 elif control_plane(case) == SUBSTRATE:
                     builder.renew_logins()
                     substrate.install(cluster, sandbox_class(case) == "microvm")
                     substrate.tune_podcert(cluster, podcert(case))
-                yield cluster
-            finally:
-                if pulls:
-                    cluster.delete_volumes()
+            yield cluster
+        finally:
+            if cluster is None:
+                stack.close()
+            else:
+                try:
+                    with around(cluster.phases, "cluster_destroy"):
+                        if pulls:
+                            cluster.delete_volumes()
+                        stack.close()
+                finally:
+                    # The last repeat's run.json gets the phases timed after
+                    # its own snapshot: cleanup, download and this destroy.
+                    timed = cluster.phases.snapshot()
+                    log(f"run: phases of {key}: {timed}")
+                    if cluster.phases.records:
+                        reports.record_phases(
+                            timed, args.name, cluster.phases.records[-1],
+                            args.report_bucket or cluster.bucket, args.report_prefix,
+                        )  # fmt: skip
 
     @contextmanager
     def batch_cluster(key: str, case: dict) -> Iterator[Cluster | None]:

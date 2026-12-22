@@ -25,6 +25,7 @@ import os
 import re
 import shutil
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 
 from .. import LABEL_RE, RUNNER_DIR, git, images
 from ..infra.cluster import Cluster
@@ -270,7 +271,7 @@ def mirror_gvisor_assets(cluster: Cluster) -> None:
     as gs://gvisor, and atelet doesn't fall back to reading it anonymously
     (agent-substrate/substrate#2613)."""
     config = json.loads(output(cluster.kubectl("get", "sandboxconfig", GVISOR_CONFIG, "-o=json")))
-    patch = []
+    copies = []
     for i, version in enumerate(config["spec"]["versions"]):
         for arch, assets in (version.get("assets") or {}).items():
             for name, asset in assets.items():
@@ -279,8 +280,18 @@ def mirror_gvisor_assets(cluster: Cluster) -> None:
                 if not url.startswith("gs://") or bucket == cluster.bucket:
                     continue
                 mirror = f"gs://{cluster.bucket}/{ASSET_MIRROR_PREFIX}/{bucket}/{path}"
-                log(f"substrate: mirroring {url} to {mirror}")
-                stream(["gcloud", "storage", "cp", "--no-clobber", url, mirror])
-                patch.append({"op": "replace", "path": f"/spec/versions/{i}/assets/{arch}/{name}/url", "value": mirror})
+                patch = {"op": "replace", "path": f"/spec/versions/{i}/assets/{arch}/{name}/url", "value": mirror}
+                copies.append((url, mirror, patch))
+
+    def copy(entry: tuple[str, str, dict]) -> dict:
+        url, mirror, patch = entry
+        log(f"substrate: mirroring {url} to {mirror}")
+        stream(["gcloud", "storage", "cp", "--no-clobber", url, mirror])
+        return patch
+
+    # The copies are independent and each is a download plus an upload, so
+    # they run together; the patch below waits for all of them, as before.
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        patch = list(pool.map(copy, copies))
     if patch:
         stream(cluster.kubectl("patch", "sandboxconfig", GVISOR_CONFIG, "--type=json", f"--patch={json.dumps(patch)}"))

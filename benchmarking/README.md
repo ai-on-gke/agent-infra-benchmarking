@@ -258,8 +258,11 @@ Each folder under `reports/<run-id>/` holds:
   steady state), the resolved case, the cluster and its nodes, the
   WorkerPool, ActorTemplate and SandboxConfig, every image by the digest its
   pods ran, substrate's control plane in `ate-system` included, the commits
-  and whether the tree had uncommitted changes, and the versions of the tools
-  the run had. `README.md` is the same for a
+  and whether the tree had uncommitted changes, the versions of the tools
+  the run had, and `phases`: the wall-clock seconds each phase of the run
+  took (`cluster_apply`, `install`, `worker_pool_deploy`, `workload_deploy`,
+  `load`, `cleanup`, `cluster_destroy`, …), so a run's overhead over its
+  load is visible in its own report. `README.md` is the same for a
   reader, with a results table.
 - `locust-master.log`, `boomer-worker.log`: the Jobs' logs, every pod's,
   taken from the pods once the run ends. A run stopped with Ctrl-C has none,

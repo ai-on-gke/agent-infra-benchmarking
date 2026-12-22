@@ -8,6 +8,7 @@ reports directory (default: the repo's reports/) shows up as the
 """
 
 import argparse
+import ipaddress
 import re
 import threading
 import time
@@ -35,6 +36,17 @@ PERCENTILES = ["p50_ms", "p66_ms", "p75_ms", "p80_ms", "p90_ms", "p95_ms", "p98_
 DEFAULT_MAX_FAILURE_RATIO = 0.01
 COMPARE_REQUESTS = ["Resume", "Suspend", "TTFI", "CycleTime"]
 WARMUP = re.compile(r"-warmup-\d+$")
+
+def is_loopback(host: str) -> bool:
+    """Whether host is this machine only: localhost or a loopback IP. A
+    hostname that does not resolve here is treated as remote."""
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
 
 app = FastAPI(title="benchmark-dashboard")
 state: dict = {"project": None, "client": None, "local": None, "bq": True, "bq_error": None}
@@ -366,6 +378,9 @@ def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--project", default="akvelon-gke-aieco")
     p.add_argument("--host", default="127.0.0.1")
+    p.add_argument("--allow-remote", action="store_true",
+                   help="allow a non-loopback --host: anyone who can reach it can query BigQuery as you "
+                        "and read the local reports; this dashboard has no authentication")
     p.add_argument("--port", type=int, default=8080)
     p.add_argument("--no-browser", action="store_true")
     p.add_argument("--reports", type=Path, default=DEFAULT_REPORTS,
@@ -373,6 +388,9 @@ def main():
     p.add_argument("--no-local", action="store_true", help="don't offer the local reports directory")
     p.add_argument("--no-bq", action="store_true", help="local reports only; don't touch BigQuery")
     args = p.parse_args()
+    if not args.allow_remote and not is_loopback(args.host):
+        p.error(f"--host {args.host} is not loopback; pass --allow-remote to expose this unauthenticated, "
+                "ADC-backed dashboard beyond this machine")
     state["project"] = args.project
     state["bq"] = not args.no_bq
     if not args.no_local:

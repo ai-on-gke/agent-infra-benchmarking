@@ -22,6 +22,7 @@ from .. import images, reports, workloads
 from ..infra.cluster import Cluster
 from ..infra.cluster_configs import ClusterConfig
 from ..log import log
+from ..phases import around
 from . import locust, monitoring, node_probe, noop, computesdk, swebench
 
 RUNNERS = {module.TYPE: module for module in (locust, noop, swebench, computesdk)}
@@ -75,9 +76,10 @@ def run(name: str, case: dict, run_id: str, cluster: Cluster, *, probe_nodes: bo
     cluster.get_credentials()
     log(f"{name}: running as {run_id} on cluster {cluster.name}")
     # First, so it is watching before the run deploys anything to watch.
-    monitoring.deploy(cluster)
-    if probe_nodes:
-        node_probe.deploy(cluster, str(options["image_repo"]))
+    with around(cluster.phases, "monitoring_deploy"):
+        monitoring.deploy(cluster)
+        if probe_nodes:
+            node_probe.deploy(cluster, str(options["image_repo"]))
     RUNNERS[case["type"]].run(cluster, name, case, run_id, **options)
 
 

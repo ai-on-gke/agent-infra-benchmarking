@@ -1,0 +1,15 @@
+# Build context for ../Dockerfile (boomer-worker): sources only, none of
+# the local checkout's artifacts. The substrate build context is separate
+# (images.json build_contexts) and has its own ignore rules upstream.
+.git
+.idea/
+.vscode/
+.DS_Store
+.venv/
+__pycache__/
+*.py[cod]
+*.log
+coverage.out
+boomer-worker
+*.test
+reports/

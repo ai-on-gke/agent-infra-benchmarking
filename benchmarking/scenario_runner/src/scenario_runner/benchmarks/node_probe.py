@@ -54,6 +54,10 @@ def manifest(image: str) -> str:
                 "spec": {
                     "nodeSelector": NODE_SELECTOR,
                     "tolerations": [{"operator": "Exists"}],
+                    # The probe reads only the host's kernel state; it needs
+                    # no Kubernetes API, so no SA token is mounted into this
+                    # privileged pod.
+                    "automountServiceAccountToken": False,
                     "hostPID": True,
                     "containers": [
                         {

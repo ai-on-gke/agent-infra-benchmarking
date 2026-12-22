@@ -19,7 +19,8 @@ spec:
       containers:
       - name: runner
         image: ${RUNNER_IMAGE}
-        imagePullPolicy: Always
+        # Digest-pinned by the runner: a cached copy on the node is that image.
+        imagePullPolicy: IfNotPresent
         env:
         - name: BENCHMARK_NAME
           value: "${BENCHMARK_NAME}"

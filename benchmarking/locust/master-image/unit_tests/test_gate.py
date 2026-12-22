@@ -106,5 +106,66 @@ class RunJson(unittest.TestCase):
         self.assertEqual((info["test_case"], info["record"], info["repeat"]), ("glutton", "glutton-2", 2))
         self.assertEqual(info["warm_up"], "10s")
         self.assertEqual(info["commit"], "abc")
+        self.assertEqual(info["phases"], {"load_secs": 60.0})
         readme_text = (prefix.parent / "README.md").read_text()
         self.assertIn("From `locust_stats_steady.csv`", readme_text)
+
+    def test_run_json_phases_keep_the_runners_and_add_the_load(self):
+        import base64
+        import json
+        import os
+        from unittest import mock
+
+        prefix = Path(tempfile.mkdtemp()) / "locust"
+        stats(Path(f"{prefix}_stats.csv"), {"CycleTime": (80, 0)})
+        passed = {"commit": "abc", "phases": {"cluster_apply_secs": 12.5, "total_secs": 20}}
+        env = {
+            "BENCHMARK_RUN_INFO": base64.b64encode(json.dumps(passed).encode()).decode(),
+            "BENCHMARK_RUN_ID": "r",
+            "BENCHMARK_TEST_CASE": "glutton",
+            "MAX_FAILURE_RATIO": "0.01",
+        }
+        failures = {"cycles": 80, "failed_cycles": 0, "failed_starts": 0, "ratio": 0.0, "exceptions": 0}
+        with mock.patch.dict(os.environ, env):
+            run_master.write_run_json(prefix, 10.0, 70.0, 0, failures)
+        info = json.loads((prefix.parent / "run.json").read_text())
+        self.assertEqual(info["phases"]["cluster_apply_secs"], 12.5)
+        self.assertEqual(info["phases"]["load_secs"], 60.0)
+
+    def test_load_secs_come_from_the_monotonic_duration_not_the_wall_clock(self):
+        import base64
+        import json
+        import os
+        from unittest import mock
+
+        prefix = Path(tempfile.mkdtemp()) / "locust"
+        stats(Path(f"{prefix}_stats.csv"), {"CycleTime": (80, 0)})
+        env = {
+            "BENCHMARK_RUN_INFO": base64.b64encode(json.dumps({"commit": "abc"}).encode()).decode(),
+            "BENCHMARK_RUN_ID": "r",
+            "BENCHMARK_TEST_CASE": "glutton",
+            "MAX_FAILURE_RATIO": "0.01",
+        }
+        failures = {"cycles": 80, "failed_cycles": 0, "failed_starts": 0, "ratio": 0.0, "exceptions": 0}
+        # Wall clock says 60s (a step mid-run would say anything); the
+        # monotonic load duration is what phases.record.
+        with mock.patch.dict(os.environ, env):
+            run_master.write_run_json(prefix, 1000.0, 1060.0, 0, failures, load_secs=42.5)
+        info = json.loads((prefix.parent / "run.json").read_text())
+        self.assertEqual(info["phases"]["load_secs"], 42.5)
+        self.assertEqual(info["started"], "1970-01-01T00:16:40+00:00")
+
+    def test_run_info_file_wins_over_the_env(self):
+        import base64
+        import json
+        import os
+        from unittest import mock
+
+        path = Path(tempfile.mkdtemp()) / "run.json"
+        path.write_text(json.dumps({"commit": "from-file"}))
+        env = {
+            "BENCHMARK_RUN_INFO_FILE": str(path),
+            "BENCHMARK_RUN_INFO": base64.b64encode(json.dumps({"commit": "from-env"}).encode()).decode(),
+        }
+        with mock.patch.dict(os.environ, env):
+            self.assertEqual(run_master.passed_run_info(), {"commit": "from-file"})

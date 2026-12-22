@@ -1,0 +1,13 @@
+# Build context for Dockerfile (computesdk-bench-runner): sources only.
+# The substrate and computesdk-benchmarks build contexts are separate
+# (images.json build_contexts) and keep their own.
+.git
+.idea/
+.vscode/
+.DS_Store
+.venv/
+__pycache__/
+*.py[cod]
+*.log
+reports/
+substrate/node_modules/

@@ -33,6 +33,7 @@ from ..control_planes import agent_sandbox, substrate, worker_pool
 from ..infra.cluster import Cluster
 from ..infra.cluster_configs import ClusterConfig, to_record
 from ..log import log
+from ..phases import Recorder
 from ..process import output
 from ..scenarios.install import AGENT_SANDBOX, SUBSTRATE, control_plane
 
@@ -275,6 +276,14 @@ def collect(
         **control_plane_build(case, errors),
         "bucket": bucket,
     }
+    # The phases timed on this cluster so far (its apply and install, this
+    # run's deploy), cleared so the next repeat on it starts from nothing;
+    # the phases after this snapshot reach run.json by a later patch.
+    phases = getattr(cluster, "phases", None)
+    if isinstance(phases, Recorder):
+        timed = phases.snapshot_and_clear()
+        if timed:
+            info["phases"] = timed
     # A locust run's run.json keeps the key it has always had.
     if "locust-master" in image_refs:
         info["locust_image"] = image_refs["locust-master"]

@@ -632,5 +632,6 @@ class BenchmarkRun(unittest.TestCase):
         pod = daemon_set["spec"]["template"]["spec"]
         self.assertEqual(pod["nodeSelector"], {"benchmarking-worker": "true"})
         self.assertTrue(pod["hostPID"])
+        self.assertFalse(pod["automountServiceAccountToken"])
         self.assertTrue(pod["containers"][0]["securityContext"]["privileged"])
         self.assertEqual(pod["containers"][0]["image"], "img@sha256:1")

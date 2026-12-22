@@ -37,6 +37,7 @@ from ..control_planes import agent_sandbox, worker_pool
 from ..infra.cluster import Cluster
 from ..infra.cluster_configs import CommonCluster, MockLlmCluster, from_infra
 from ..log import ON_CLOUD_RUN, log
+from ..phases import around
 from ..process import stream
 from ..reports import run_info
 from ..workloads import openclaw
@@ -50,12 +51,18 @@ LOCUSTFILES_DIR = RUNNER_DIR.parent / "locust" / "master-image" / "tests"
 # Have to match metadata.name and namespace in the manifests.
 MASTER_JOB = "locust-master"
 WORKER_JOB = "boomer-worker"
+# The ConfigMap the master reads its run-info from, applied after its Job.
+RUN_INFO_CONFIGMAP = "benchmark-run-info"
 NAMESPACE = jobs.NAMESPACE
 MASTER_HOST = f"{MASTER_JOB}.{NAMESPACE}.svc.cluster.local"
 # The user class a case runs unless it states its own `user-class`: the
 # master's locustfile and the worker's --user-class.
 DEFAULT_USER_CLASS = "runworkload"
 POD_START_TIMEOUT_SECS = 300
+# How long an early-applied master waits for its boomer workers: it starts
+# before the worker pool and golden snapshots deploy (minutes), so the
+# usual pod-start budget would expire before the worker Job is applied.
+EXPECT_WORKERS_MAX_WAIT_SECS = 1800
 WAIT_TIMEOUT_SECS = 3600
 # How long the Jobs' status may be unreadable before the run is given up on;
 # a zonal cluster's API is down for minutes while GKE patches its control plane.
@@ -353,7 +360,7 @@ def cluster_config(name: str, case: dict) -> CommonCluster:
     )
 
 
-def master_args(options: dict) -> list[str]:
+def master_args(options: dict, expect_workers_max_wait: int = POD_START_TIMEOUT_SECS) -> list[str]:
     """The master's arguments, of the case's checked `locust`."""
     return [
         "-f",
@@ -363,7 +370,7 @@ def master_args(options: dict) -> list[str]:
         "--expect-workers",
         str(options["locust-workers"]),
         "--expect-workers-max-wait",
-        str(POD_START_TIMEOUT_SECS),
+        str(expect_workers_max_wait),
         # run_master.py judges the run by its max-failure-ratio instead.
         "--exit-code-on-error",
         "0",
@@ -501,6 +508,7 @@ def run(
     if not LABEL_RE.fullmatch(run_id):
         raise ValueError(f"run id {run_id!r} is not a valid label value")
     bucket = report_bucket or cluster.bucket
+    cluster.phases.note_record(name)
     reports.refuse_reused(bucket, report_prefix, run_id, name)
     # By digest, so the Jobs run exactly the images built from this tree even
     # if the tag is pushed again meanwhile; run.json records them.
@@ -515,6 +523,8 @@ def run(
     log(f"locust: deleting any previous {MASTER_JOB} and {WORKER_JOB}")
     delete = ["delete", "job", MASTER_JOB, WORKER_JOB, "--ignore-not-found", "--cascade=foreground", "--wait"]
     stream(cluster.kubectl(*delete, namespace=NAMESPACE))
+    # A previous run's run-info, which an early master must not read as its own.
+    stream(cluster.kubectl("delete", "configmap", RUN_INFO_CONFIGMAP, "--ignore-not-found", namespace=NAMESPACE))
 
     options = case[TYPE]
     template_name = (
@@ -524,20 +534,55 @@ def run(
     )
     workload = options["worker"].get("workload-name") or template_name
     template = None
+    # On a control plane, the master Job goes in now, before the pool and
+    # workloads deploy below: its image pull overlaps that deploy, and it
+    # only waits for the boomer workers (EXPECT_WORKERS_MAX_WAIT_SECS). Its
+    # run-info follows in a ConfigMap once collect() has read it (below);
+    # nothing the branches below change is in its manifest. A cloud
+    # provider's case deploys nothing, so its master keeps the usual timing.
+    master_args_json = None
+    if not keys:
+        master_args_json = json.dumps(master_args(options, EXPECT_WORKERS_MAX_WAIT_SECS))
+        apply(cluster, render("master-job.yaml", {
+            "LOCUST_IMAGE": image_refs["locust-master"],
+            "BOOMER_IMAGE": image_refs["boomer-worker"],
+            "BENCHMARK_RUNNER_KSA": cluster.runner_ksa,
+            "BENCHMARK_RUN_ID": run_id,
+            "BENCHMARK_RECORD_NAME": name,
+            "BENCHMARK_CASE": test_case or name,
+            "BENCHMARK_PROVIDER": provider,
+            "BENCHMARK_REPEAT": str(repeat),
+            "BENCHMARK_ONLY_SUMMARY": "false",
+            "MAX_FAILURE_RATIO": str(options["max-failure-ratio"]),
+            "BENCHMARK_REPORT_BUCKET": bucket,
+            "BENCHMARK_REPORT_PREFIX": report_prefix,
+            "LOCUST_WORKERS": str(options["locust-workers"]),
+            "LOCUST_MASTER_ARGS": master_args_json,
+            "BOOMER_WORKER_ARGS": "[]",
+            "BOOMER_VOLUME_MOUNTS": "",
+            "BOOMER_VOLUMES": "",
+            "BOOMER_RBAC": "",
+        }))  # fmt: skip
     if keys:
         # The worker creates its sandboxes in the provider's cloud, from its
         # template, and reaches them over the internet. The atespace only
         # labels them, so the run's own finds the ones it leaves.
         options = {**options, "worker": {"atespace": f"{run_id}-{name}", **options["worker"]}}
         boomer_volume_mounts = boomer_volumes = boomer_rbac = ""
+        # A cloud provider's worker calls only the provider's API, so it
+        # needs no Kubernetes token. Substrate's resolves ateapi through
+        # endpointslices and agent-sandbox's claims sandboxes through the
+        # API, so theirs keep the automounted one (the empty line below).
+        boomer_automount = "      automountServiceAccountToken: false"
     elif provider == AGENT_SANDBOX:
-        if deploy_workloads:
-            agent_sandbox.deploy_workload_and_pool(
-                cluster, workload, options["workers"]["count"], image_repo, sandbox_class(case),
-                workload_timeout=options["worker"].get("workload-timeout"),
-            )  # fmt: skip
-        else:
-            agent_sandbox.recreate_warm_pool(cluster, workload, options["workers"]["count"], sandbox_class(case))
+        with around(cluster.phases, "workload_deploy"):
+            if deploy_workloads:
+                agent_sandbox.deploy_workload_and_pool(
+                    cluster, workload, options["workers"]["count"], image_repo, sandbox_class(case),
+                    workload_timeout=options["worker"].get("workload-timeout"),
+                )  # fmt: skip
+            else:
+                agent_sandbox.recreate_warm_pool(cluster, workload, options["workers"]["count"], sandbox_class(case))
         options = {
             **options,
             "worker": {
@@ -550,6 +595,7 @@ def run(
         }
         boomer_volume_mounts = ""
         boomer_volumes = ""
+        boomer_automount = ""
         boomer_rbac = f"""apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
@@ -563,16 +609,20 @@ roleRef:
   name: agent-sandbox-controller-extensions
   apiGroup: rbac.authorization.k8s.io"""
     else:
-        worker_pool.deploy(
-            cluster, options["workers"]["count"], sandbox_class(case), options["workers"].get("limits")
-        )
+        # Always a new pool, repeats included, so no repeat starts on workers
+        # the last one warmed; the templates workloads.deploy may reuse.
+        with around(cluster.phases, "worker_pool_deploy"):
+            worker_pool.deploy(
+                cluster, options["workers"]["count"], sandbox_class(case), options["workers"].get("limits")
+            )
         # The golden snapshot is taken on the pool just deployed.
         if deploy_workloads:
             recording = options.get("recording") or {}
-            workloads.deploy(cluster, [template_name], sandbox_class(case), image_repo, options["actor-memory"],
-                             workload_timeout=options["worker"].get("workload-timeout"),
-                             recording=recording.get("name"),
-                             replay_timing=recording.get("timing", openclaw.REPLAY_TIMINGS[0]))  # fmt: skip
+            with around(cluster.phases, "workload_deploy"):
+                workloads.deploy(cluster, [template_name], sandbox_class(case), image_repo, options["actor-memory"],
+                                 workload_timeout=options["worker"].get("workload-timeout"),
+                                 recording=recording.get("name"),
+                                 replay_timing=recording.get("timing", openclaw.REPLAY_TIMINGS[0]))  # fmt: skip
         if template_name:
             template = workloads.deployed_template(cluster, template_name)
             workloads.check_deployed(template, template_name, options["actor-memory"])
@@ -586,6 +636,7 @@ roleRef:
                 f"locust: actors may connect to {worker.get('actor-egress-allow') or 'nothing'} over cleartext HTTP"
                 f" and to {worker.get('actor-egress-allow-tls') or 'nothing'} over TLS"
             )
+        boomer_automount = ""
         boomer_volume_mounts = """        volumeMounts:
         - name: servicedns-ca
           mountPath: /run/servicedns-ca
@@ -628,6 +679,15 @@ roleRef:
     case = {**case, TYPE: options}
     info = run_info.collect(cluster, case, cluster_config(name, case), template_name, template, image_refs, bucket)
     info["warmup"] = warmup or None
+    # What the master writes into run.json, in the ConfigMap its Job mounts:
+    # applied now that collect() has read it, read by the master at its end.
+    run_info_cm = {
+        "apiVersion": "v1",
+        "kind": "ConfigMap",
+        "metadata": {"name": RUN_INFO_CONFIGMAP, "namespace": NAMESPACE},
+        "data": {"run.json": json.dumps(info)},
+    }
+    stream(cluster.kubectl("apply", "-f", "-", namespace=NAMESPACE), input=json.dumps(run_info_cm))
     values = {
         "LOCUST_IMAGE": image_refs["locust-master"],
         "BOOMER_IMAGE": image_refs["boomer-worker"],
@@ -639,15 +699,15 @@ roleRef:
         "BENCHMARK_REPEAT": str(repeat),
         "BENCHMARK_ONLY_SUMMARY": "false",
         "MAX_FAILURE_RATIO": str(options["max-failure-ratio"]),
-        # What the master writes into run.json; base64, as it is JSON in YAML.
-        "BENCHMARK_RUN_INFO": base64.b64encode(json.dumps(info).encode()).decode(),
         # Where the master uploads its CSVs once it exits.
         "BENCHMARK_REPORT_BUCKET": bucket,
         "BENCHMARK_REPORT_PREFIX": report_prefix,
         "LOCUST_WORKERS": str(options["locust-workers"]),
-        # JSON is a YAML flow sequence.
-        "LOCUST_MASTER_ARGS": json.dumps(master_args(options)),
+        # JSON is a YAML flow sequence. An early master's args are the ones
+        # it was applied with, above.
+        "LOCUST_MASTER_ARGS": master_args_json or json.dumps(master_args(options)),
         "BOOMER_WORKER_ARGS": json.dumps(worker_args(options)),
+        "BOOMER_AUTOMOUNT": boomer_automount,
         "BOOMER_VOLUME_MOUNTS": boomer_volume_mounts,
         "BOOMER_VOLUMES": boomer_volumes,
         "BOOMER_RBAC": boomer_rbac,
@@ -667,7 +727,10 @@ roleRef:
             "data": {key: base64.b64encode(os.environ[key].encode()).decode() for key in keys},
         }
         stream(cluster.kubectl("apply", "--server-side", "-f", "-"), input=json.dumps(secret))
-    apply(cluster, render("master-job.yaml", values))
+    # A cloud provider's master goes in here; a control plane's went in
+    # before the deploys, above.
+    if keys:
+        apply(cluster, render("master-job.yaml", values))
     # The actors are the run's to delete while it is still going.
     still_running = False
     downloaded = None
@@ -675,7 +738,8 @@ roleRef:
         wait_master_ready(cluster)
         with jobs.follow_logs(cluster, MASTER_JOB, NAMESPACE) as stop_logs:
             apply(cluster, render("worker-job.yaml", values))
-            wait_for_jobs(cluster, stop_logs)
+            with around(cluster.phases, "load_wait"):
+                wait_for_jobs(cluster, stop_logs)
     except LocustStillRunning:
         still_running = True
         raise
@@ -694,25 +758,28 @@ roleRef:
             )
         # A modal sandbox the worker leaves ends at its --modal-timeout, 5m by
         # default; Modal keeps the snapshots, which nothing can delete.
-        if not still_running and provider == "e2b":
-            try:
-                log(f"locust: e2b cleanup: {e2b_cleanup(options['worker'])} sandboxes killed")
-            except (OSError, ValueError) as exc:
-                log(f"locust: e2b cleanup failed, so the run's sandboxes may be left: {exc}", "WARNING")
-        elif not still_running and not keys:
-            if provider == AGENT_SANDBOX:
-                rec = agent_sandbox.cleanup(cluster, agent_sandbox.WORKLOADS_NAMESPACE)
-                log(f"locust: agent-sandbox cleanup: {rec['claims_deleted']} claims, {rec['sandboxes_deleted']} sandboxes deleted")
-            else:
-                atespace = options["worker"].get("atespace") or ACTOR_ATESPACE
-                reports.record_cleanup(cluster, atespace, bucket, report_prefix, run_id, name)
-        reports.upload_logs(cluster, NAMESPACE, (MASTER_JOB, WORKER_JOB), bucket, report_prefix, run_id, name)
+        with around(cluster.phases, "cleanup"):
+            if not still_running and provider == "e2b":
+                try:
+                    log(f"locust: e2b cleanup: {e2b_cleanup(options['worker'])} sandboxes killed")
+                except (OSError, ValueError) as exc:
+                    log(f"locust: e2b cleanup failed, so the run's sandboxes may be left: {exc}", "WARNING")
+            elif not still_running and not keys:
+                if provider == AGENT_SANDBOX:
+                    rec = agent_sandbox.cleanup(cluster, agent_sandbox.WORKLOADS_NAMESPACE)
+                    log(f"locust: agent-sandbox cleanup: {rec['claims_deleted']} claims, {rec['sandboxes_deleted']} sandboxes deleted")
+                else:
+                    atespace = options["worker"].get("atespace") or ACTOR_ATESPACE
+                    reports.record_cleanup(cluster, atespace, bucket, report_prefix, run_id, name)
+        with around(cluster.phases, "log_upload"):
+            reports.upload_logs(cluster, NAMESPACE, (MASTER_JOB, WORKER_JOB), bucket, report_prefix, run_id, name)
         # A failed run's reports are kept too. On Cloud Run they'd go with the
         # container, so they stay only in the bucket.
         if ON_CLOUD_RUN:
             log(f"locust: on Cloud Run, so the reports stay only in gs://{bucket}/{report_prefix}/{run_id}/{name}/")
         else:
-            downloaded = reports.download_reports(bucket, report_prefix, run_id, name)
+            with around(cluster.phases, "report_download"):
+                downloaded = reports.download_reports(bucket, report_prefix, run_id, name)
     if downloaded is False and report_bucket is None and keeps_bucket:
         log(f"locust: the reports stay in gs://{bucket}/{report_prefix}/{run_id}/{name}/", "WARNING")
     # The case's own bucket goes with its cluster, so the local copy is the

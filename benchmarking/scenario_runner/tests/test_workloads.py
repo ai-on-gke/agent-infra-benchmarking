@@ -12,13 +12,17 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import json
 import unittest
+from contextlib import contextmanager
+from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 import yaml
 
 from scenario_runner import workloads
-from scenario_runner.control_planes import agent_sandbox, worker_pool
+from scenario_runner.control_planes import agent_sandbox, substrate, worker_pool
 from scenario_runner.workloads import openclaw
 
 
@@ -144,3 +148,190 @@ class WorkerPool(unittest.TestCase):
         for sandbox_class, config in worker_pool.SANDBOX_CONFIGS.items():
             pool = self.deployed(1, sandbox_class)
             self.assertEqual(pool["spec"]["sandboxClasses"], [{"name": sandbox_class, "configRef": {"name": config}}])
+
+
+def golden_template(tag: str | None = "t1") -> dict:
+    golden = {"goldenTag": {"name": tag, "atespace": "benchmark-workloads"}} if tag else {}
+    return {"status": {"goldenSnapshotStatus": golden}}
+
+
+class GoldenSnapshots(unittest.TestCase):
+    def test_golden_tag(self):
+        self.assertEqual(workloads.golden_tag(golden_template()), "t1")
+        self.assertIsNone(workloads.golden_tag(golden_template(None)))
+        self.assertIsNone(workloads.golden_tag({}))
+
+    def test_all_snapshots_polled_together(self):
+        polls = {"a": 0, "b": 0}
+
+        def fake_run(cmd, **kwargs):
+            name = cmd[cmd.index("actor-template") + 1]
+            polls[name] += 1
+            ready = polls[name] >= (3 if name == "a" else 1)
+            return SimpleNamespace(returncode=0, stdout=json.dumps(golden_template("t" if ready else None)), stderr="")
+
+        cluster = mock.Mock(bucket="b", kubeconfig="k")
+        with mock.patch.object(workloads.subprocess, "run", side_effect=fake_run), \
+                mock.patch.object(workloads, "POLL_SECS", 0):
+            workloads.wait_golden_snapshots(lambda *a: ["ate", *a], cluster, ["a", "b"], 30)
+        # b was ready on its first poll, while a took three: both were being
+        # polled from the start, not b only after a finished.
+        self.assertEqual(polls, {"a": 3, "b": 1})
+
+    def test_failure_of_one_aborts_the_wait(self):
+        bad = {"status": {"goldenSnapshotStatus": {"errorMessage": "boom"}}}
+
+        def fake_run(cmd, **kwargs):
+            return SimpleNamespace(returncode=0, stdout=json.dumps(bad), stderr="")
+
+        with mock.patch.object(workloads.subprocess, "run", side_effect=fake_run), \
+                mock.patch.object(workloads, "POLL_SECS", 0):
+            with self.assertRaisesRegex(workloads.WorkloadError, "failed: boom"):
+                workloads.wait_golden_snapshots(lambda *a: ["ate", *a], mock.Mock(bucket="b", kubeconfig="k"), ["a"], 30)
+
+
+class DeploymentKey(unittest.TestCase):
+    def test_key_covers_manifest_class_and_recording(self):
+        base = workloads.deployment_key({"glutton": "m1"}, "gvisor", None, "instant")
+        self.assertEqual(base, workloads.deployment_key({"glutton": "m1"}, "gvisor", None, "instant"))
+        self.assertNotEqual(base, workloads.deployment_key({"glutton": "m2"}, "gvisor", None, "instant"))
+        self.assertNotEqual(base, workloads.deployment_key({"glutton": "m1"}, "microvm", None, "instant"))
+        self.assertNotEqual(base, workloads.deployment_key({"glutton": "m1"}, "gvisor", "rec", "instant"))
+
+
+class DeployReuse(unittest.TestCase):
+    def fake_cluster(self, cached: dict) -> mock.Mock:
+        cluster = mock.Mock(bucket="b", project_id="p")
+        cluster.deployed_workloads = cached
+        return cluster
+
+    def test_unchanged_templates_are_reused(self):
+        key = workloads.deployment_key({"glutton": "resolved"}, "gvisor", None, "")
+        cluster = self.fake_cluster({"key": key, "names": ("glutton",)})
+        with (
+            mock.patch.object(workloads, "stream") as stream,
+            mock.patch.object(workloads.openclaw, "deploy_mock_llm") as mock_llm,
+            mock.patch.object(workloads, "check_worker_pool"),
+            mock.patch.object(workloads, "otlp_endpoint", return_value="otlp"),
+            mock.patch.object(workloads, "render_template", return_value="raw"),
+            mock.patch.object(workloads.substrate, "resolve", return_value="resolved"),
+            mock.patch.object(workloads.substrate, "revision", return_value="x"),
+            mock.patch.object(workloads, "kubectl_ate", self._ate()),
+            mock.patch.object(workloads, "_get_template", return_value=(golden_template(), "")),
+        ):
+            workloads.deploy(cluster, ["glutton"], "gvisor", "repo")
+        stream.assert_not_called()
+        mock_llm.assert_not_called()
+
+    def _ate(self):
+        @contextmanager
+        def fake_ate(cluster):
+            yield lambda *a: ["ate", *a]
+        return fake_ate
+
+    def test_stale_key_deploys_and_caches(self):
+        cluster = self.fake_cluster({"key": "stale", "names": ("glutton",)})
+        with (
+            mock.patch.object(workloads, "stream") as stream,
+            mock.patch.object(workloads, "check_worker_pool"),
+            mock.patch.object(workloads, "otlp_endpoint", return_value="otlp"),
+            mock.patch.object(workloads, "render_template", return_value="raw"),
+            mock.patch.object(workloads.substrate, "resolve", return_value="resolved"),
+            mock.patch.object(workloads.substrate, "revision", return_value="x"),
+            mock.patch.object(workloads, "kubectl_ate", self._ate()),
+            mock.patch.object(workloads, "ensure_atespace"),
+            mock.patch.object(workloads, "delete_template"),
+            mock.patch.object(workloads, "wait_golden_snapshots"),
+        ):
+            workloads.deploy(cluster, ["glutton"], "gvisor", "repo")
+        stream.assert_called_once()
+        self.assertEqual(stream.call_args.kwargs["input"], "resolved")
+        self.assertEqual(cluster.deployed_workloads["key"],
+                         workloads.deployment_key({"glutton": "resolved"}, "gvisor", None, ""))
+
+    def test_missing_golden_tag_redeploys_despite_matching_key(self):
+        key = workloads.deployment_key({"glutton": "resolved"}, "gvisor", None, "")
+        cluster = self.fake_cluster({"key": key, "names": ("glutton",)})
+        with (
+            mock.patch.object(workloads, "stream") as stream,
+            mock.patch.object(workloads, "check_worker_pool"),
+            mock.patch.object(workloads, "otlp_endpoint", return_value="otlp"),
+            mock.patch.object(workloads, "render_template", return_value="raw"),
+            mock.patch.object(workloads.substrate, "resolve", return_value="resolved"),
+            mock.patch.object(workloads.substrate, "revision", return_value="x"),
+            mock.patch.object(workloads, "kubectl_ate", self._ate()),
+            mock.patch.object(workloads, "_get_template", return_value=(golden_template(None), "")),
+            mock.patch.object(workloads, "ensure_atespace"),
+            mock.patch.object(workloads, "delete_template"),
+            mock.patch.object(workloads, "wait_golden_snapshots"),
+        ):
+            workloads.deploy(cluster, ["glutton"], "gvisor", "repo")
+        stream.assert_called_once()
+
+
+class MirrorAssets(unittest.TestCase):
+    def test_copies_run_together_and_patch_covers_them_all(self):
+        config = {"spec": {"versions": [{"assets": {"amd64": {
+            "runsc": {"url": "gs://src/runsc"},
+            "init": {"url": "gs://src/init"},
+            "keep": {"url": "gs://dst/keep"},
+        }}}]}}
+        cluster = mock.Mock(bucket="dst")
+        cluster.kubectl.side_effect = lambda *args, **kwargs: ["kubectl", *args]
+        with (
+            mock.patch.object(substrate, "output", return_value=json.dumps(config)),
+            mock.patch.object(substrate, "stream") as stream,
+        ):
+            substrate.mirror_gvisor_assets(cluster)
+        copies = [call for call in stream.call_args_list if "cp" in call.args[0]]
+        self.assertEqual(len(copies), 2)
+        patch_arg = next(arg for arg in stream.call_args_list[-1].args[0] if arg.startswith("--patch="))
+        patch = json.loads(patch_arg.removeprefix("--patch="))
+        self.assertEqual([op["path"] for op in patch], [
+            "/spec/versions/0/assets/amd64/runsc/url",
+            "/spec/versions/0/assets/amd64/init/url",
+        ])
+        self.assertTrue(patch[0]["value"].startswith("gs://dst/sandbox-assets/src/"))
+
+class CraneAuth(unittest.TestCase):
+    def test_tokens_go_to_crane_on_stdin_not_argv(self):
+        from scenario_runner.cli import mirror_swebench as mirror
+
+        ok = SimpleNamespace(returncode=0, stdout="", stderr="")
+        token_proc = SimpleNamespace(returncode=0, stdout="gcloud-token\n", stderr="")
+        with mock.patch.object(mirror.subprocess, "run", side_effect=[token_proc, ok]) as run:
+            mirror.authenticate_ar("crane", "us-central1-docker.pkg.dev/p/repo")
+        login = run.call_args_list[1]
+        self.assertIn("--password-stdin", login.args[0])
+        self.assertNotIn("-p", login.args[0])
+        self.assertNotIn("gcloud-token", " ".join(login.args[0]))
+        self.assertEqual(login.kwargs["input"], "gcloud-token")
+
+        with mock.patch.object(mirror.subprocess, "run", return_value=ok) as run:
+            mirror.authenticate_dockerhub("crane", "user", "docker-secret")
+        login = run.call_args
+        self.assertIn("--password-stdin", login.args[0])
+        self.assertNotIn("docker-secret", " ".join(login.args[0]))
+        self.assertEqual(login.kwargs["input"], "docker-secret")
+
+
+class GatewayKeyFile(unittest.TestCase):
+    def test_key_file_is_private_and_unpredictable(self):
+        import base64
+        import importlib.util
+        import os
+        import stat
+        import unittest as _unittest
+
+        path = Path(__file__).resolve().parents[2] / "workloads" / "images" / "openclaw" / "gateway.py"
+        spec = importlib.util.spec_from_file_location("gateway_under_test", path)
+        gateway = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(gateway)
+        key_path = gateway.write_key_file(base64.b64encode(b'{"k": 1}').decode())
+        try:
+            self.assertEqual(Path(key_path).read_bytes(), b'{"k": 1}')
+            self.assertNotEqual(key_path, "/tmp/gcp_key.json")
+            if os.name == "posix":
+                self.assertEqual(stat.S_IMODE(os.stat(key_path).st_mode), 0o600)
+        finally:
+            Path(key_path).unlink(missing_ok=True)
