@@ -1162,6 +1162,7 @@ cases:
   # ComputeSDK Stealth — Sandbox CI Capabilities: probes exec semantics,
   # reconnect, concurrent/detached exec, egress, git, 4c/8G/16G floor, dockerd +
   # container checks, and instance deadline. Variants cover gVisor and microVM.
+  # It holds two 8-CPU sandboxes at once, more than a c2-standard-16 has room for.
   ci-capabilities:
     repeats:
       count: 1
@@ -1191,6 +1192,7 @@ cases:
           infra:
             cluster:
               sandboxed-nodes: 1
+              sandboxed-machine-type: c2-standard-30
               nested-virtualization: true
 
   # ComputeSDK Stealth — OCI Boot TTI: measures create -> `cat /etc/os-release`

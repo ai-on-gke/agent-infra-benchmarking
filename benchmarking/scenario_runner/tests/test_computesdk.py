@@ -911,7 +911,9 @@ class RunComputesdk(unittest.TestCase):
 
         ci_microvm = computesdk.check_case("ci-capabilities-microvm", scenarios.cases["ci-capabilities-microvm"])
         self.assertEqual(ci_microvm["computesdk"]["install"]["substrate"]["sandbox-class"], "microvm")
-        self.assertTrue(computesdk.cluster_config("ci-capabilities-microvm", ci_microvm).nested_virtualization)
+        ci_microvm_cluster = computesdk.cluster_config("ci-capabilities-microvm", ci_microvm)
+        self.assertTrue(ci_microvm_cluster.nested_virtualization)
+        self.assertEqual(ci_microvm_cluster.sandboxed_machine_type, "c2-standard-30")
 
         oci = computesdk.check_case("oci-tti", scenarios.cases["oci-tti"])
         self.assertEqual((oci["computesdk"]["benchmark"], oci["computesdk"]["iterations"]), ("oci-tti", 5))
