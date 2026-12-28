@@ -51,10 +51,12 @@ RUN set -e; \
   for arch in amd64 arm64; do \
     out=/microvm/$arch kroot=/tmp/kata-$arch/opt/kata; \
     mkdir -p "$out" "/tmp/kata-$arch"; \
+    curl -fsSL "https://github.com/kata-containers/kata-containers/releases/download/$kata/kata-static-substrate-$kata-$arch.tar.zst" \
+      | tar --zstd -x -C "/tmp/kata-$arch" --wildcards '*opt/kata/share/kata-containers/*'; \
     curl -fsSL "https://github.com/kata-containers/kata-containers/releases/download/$kata/kata-static-$kata-$arch.tar.zst" \
-      | tar --zstd -x -C "/tmp/kata-$arch" --wildcards '*opt/kata/share/kata-containers/*' '*opt/kata/libexec/virtiofsd'; \
+      | tar --zstd -x -C "/tmp/kata-$arch" --wildcards '*opt/kata/libexec/virtiofsd'; \
     cp -L "$kroot/share/kata-containers/vmlinux.container" "$out/vmlinux"; \
-    cp -L "$kroot/share/kata-containers/kata-containers.img" "$out/rootfs.img"; \
+    cp -L "$kroot/share/kata-containers/kata-containers-substrate.img" "$out/rootfs.img"; \
     cp -L "$kroot/libexec/virtiofsd" "$out/virtiofsd"; \
     chname=cloud-hypervisor-static; [ "$arch" = arm64 ] && chname=cloud-hypervisor-static-aarch64; \
     curl -fsSL -o "$out/cloud-hypervisor" "https://github.com/cloud-hypervisor/cloud-hypervisor/releases/download/$ch/$chname"; \
