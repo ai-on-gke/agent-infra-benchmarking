@@ -267,6 +267,7 @@ resource "google_cloud_scheduler_job" "trigger" {
   region    = var.region
   schedule  = var.schedule
   time_zone = var.time_zone
+  paused    = var.paused
 
   # A retry would start a second execution of the job.
   retry_config {

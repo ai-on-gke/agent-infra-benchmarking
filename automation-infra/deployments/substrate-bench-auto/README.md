@@ -272,7 +272,8 @@ root:
 terraform -chdir=automation-infra/deployments/substrate-bench-auto apply
 ```
 
-To stop the scheduled runs for a while, pause the scheduler. The next apply
+To stop the scheduled runs until further notice, set `paused = true` in
+`main.tf` and apply. For a short stop, pause the scheduler. The next apply
 resumes it:
 
 ```bash

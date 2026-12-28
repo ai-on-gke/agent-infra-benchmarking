@@ -68,6 +68,12 @@ variable "schedule" {
   default     = null
 }
 
+variable "paused" {
+  description = "Whether the schedule is paused. The job can still be run by hand, and its cleanup job keeps its own schedule."
+  type        = bool
+  default     = false
+}
+
 variable "schedule_args" {
   description = "Arguments the scheduled runs pass in place of args, e.g. [\"--scenario=dummy\"]. Null passes args."
   type        = list(string)
