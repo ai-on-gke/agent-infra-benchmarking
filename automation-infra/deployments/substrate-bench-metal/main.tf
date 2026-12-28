@@ -53,6 +53,9 @@ module "cloud_run" {
 
   # Daily, between substrate-bench-auto's 21:00 and 03:00 runs.
   schedule = "0 1 * * *"
+
+  # The region has no free bare-metal machines, and each run waits hours for one.
+  paused = true
 }
 
 output "cloud_run" {
