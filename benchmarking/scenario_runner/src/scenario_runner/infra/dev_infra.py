@@ -168,9 +168,11 @@ def cluster(name: str) -> Cluster:
 def install_substrate(record: dict, microvm: bool = False) -> dict:
     """Installs substrate on the dev infra's cluster from the images in its
     repository, and with microvm its microvm SandboxConfig, unless its record
-    says they are installed, and returns its record."""
+    says they are installed, and returns its record. Its control plane goes
+    on the cluster's system infra pools if it has them."""
     if not record.get("substrate_installed"):
-        substrate.install(cluster(record["name"]), microvm)
+        cordon = from_record(record["cluster"]).cordons_system_infra
+        substrate.install(cluster(record["name"]), microvm, cordon)
         record = {**record, "substrate_installed": True, "microvm_installed": microvm}
     elif microvm and not record.get("microvm_installed"):
         substrate.install_microvm(cluster(record["name"]))

@@ -164,11 +164,12 @@ def missing_requirements() -> list[str]:
     return list(dict.fromkeys(missing + images.missing_requirements() + missing_submodule()))
 
 
-def install(cluster: Cluster, microvm: bool = False) -> None:
+def install(cluster: Cluster, microvm: bool = False, cordon: bool = False) -> None:
     """From the images image_refs names, so the installer builds nothing, and
-    with microvm the microvm SandboxConfig too. A failed install runs again
-    from the start."""
-    retry(f"substrate on cluster {cluster.name}", lambda: install_once(cluster, microvm))
+    with microvm the microvm SandboxConfig too. With cordon its control plane
+    goes on the cluster's cluster_configs.SYSTEM_INFRA_POOLS. A failed install
+    runs again from the start."""
+    retry(f"substrate on cluster {cluster.name}", lambda: install_once(cluster, microvm, cordon))
 
 
 def install_microvm(cluster: Cluster) -> None:
@@ -203,7 +204,7 @@ def install_env(cluster: Cluster) -> dict[str, str]:
     }
 
 
-def install_once(cluster: Cluster, microvm: bool) -> None:
+def install_once(cluster: Cluster, microvm: bool, cordon: bool = False) -> None:
     cluster.get_credentials()
     env = install_env(cluster)
     log(f"substrate: installing on cluster {cluster.name}")
@@ -226,6 +227,8 @@ def install_once(cluster: Cluster, microvm: bool) -> None:
         # kubectl-ate's own, which the runner deploys the templates with.
         f"--ateapi-authz-bootstrap-owners=system:serviceaccount:ate-system:ate-client,{runner}",
     ]
+    if cordon:
+        ate_setup.append("--cordon-system-infra-components")
     stream(ATE_SETUP + ate_setup, env=env, cwd=SUBSTRATE_DIR)
     mirror_gvisor_assets(cluster)
 
