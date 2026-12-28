@@ -212,6 +212,196 @@ class CheckCase(unittest.TestCase):
         self.assertEqual(env["LIFECYCLE_PAUSE_MS"], "10000")
         self.assertEqual(container["resources"]["limits"], {"cpu": "8", "memory": "16Gi"})
 
+    def test_tier1_stealth_defaults(self):
+        expected = {
+            "burst-survival": (3, 1, "2", "2Gi"),
+            "rootfs": (2, 1, "2", "2Gi"),
+            "fs-io": (3, 1, "2", "2Gi"),
+            "os-capabilities": (3, 1, "2", "2Gi"),
+            "cpu-burst": (5, 1, "1", "2Gi"),
+            "burst-tti-1k": (1, 1, "100m", "256Mi"),
+        }
+        for bench, (iters, conc, cpu, mem) in expected.items():
+            raw = {
+                "type": "computesdk",
+                "computesdk": {
+                    "benchmark": bench,
+                    "provider": "substrate",
+                    "install": {"substrate": {"sandbox-class": "gvisor"}},
+                },
+            }
+            case = computesdk.check_case(f"test-{bench}", raw)
+            opts = case["computesdk"]
+            self.assertEqual(opts["benchmark"], bench)
+            self.assertEqual(opts["iterations"], iters)
+            self.assertEqual(opts["concurrency"], conc)
+            self.assertEqual(opts["actor-cpu"], cpu)
+            self.assertEqual(opts["actor-memory"], mem)
+
+    def test_burst_count_and_idle_ms_validation(self):
+        valid = computesdk.check_case(
+            "burst-custom",
+            self.valid_case(benchmark="burst-survival", iterations=2, concurrency=1, **{"burst-count": 8, "idle-ms": 0}),
+        )
+        self.assertEqual(valid["computesdk"]["burst-count"], 8)
+        self.assertEqual(valid["computesdk"]["idle-ms"], 0)
+
+        with self.assertRaisesRegex(ValueError, "burst-count.*only valid"):
+            computesdk.check_case("bad-burst-count", self.valid_case(benchmark="rootfs", **{"burst-count": 5}))
+
+        with self.assertRaisesRegex(ValueError, "idle-ms.*only valid"):
+            computesdk.check_case("bad-idle-ms", self.valid_case(benchmark="dax", **{"idle-ms": 1000}))
+
+        with self.assertRaisesRegex(ValueError, "burst-count.*whole number >= 1"):
+            computesdk.check_case("zero-burst", self.valid_case(benchmark="burst-survival", **{"burst-count": 0}))
+
+        with self.assertRaisesRegex(ValueError, "idle-ms.*whole number >= 0"):
+            computesdk.check_case("neg-idle", self.valid_case(benchmark="burst-tti-1k", **{"idle-ms": -5}))
+
+    def test_with_extra_env_appends_burst_vars(self):
+        values = {
+            "RUNNER_IMAGE": "example/runner:latest",
+            "BENCHMARK_RUNNER_KSA": "runner-ksa",
+            "BENCHMARK_NAME": "burst-survival",
+            "BENCHMARK_PROVIDER": "substrate",
+            "BENCHMARK_ITERATIONS": "3",
+            "BENCHMARK_CONCURRENCY": "1",
+            "LIFECYCLE_PAUSE_MS": "0",
+            "SUBSTRATE_ATESPACE": "ate-env",
+            "SUBSTRATE_TEMPLATE": "computesdk-template",
+            "SUBSTRATE_ENV_API_ADDR": "ate-env-api.ate-env.svc.cluster.local:7777",
+            "BENCHMARK_RUN_ID": "20261217t000000z-abc123",
+            "BENCHMARK_RECORD_NAME": "burst-survival",
+            "BENCHMARK_CASE": "burst-survival",
+            "BENCHMARK_REPEAT": "1",
+            "BENCHMARK_RUN_INFO": "e30=",
+            "BENCHMARK_REPORT_BUCKET": "my-bucket",
+            "BENCHMARK_REPORT_PREFIX": "reports",
+            "BENCHMARK_REPORT_FOLDER": "burst-survival/substrate-burst-survival",
+        }
+        rendered = Template(computesdk.MANIFEST.read_text()).substitute(values)
+        rendered = computesdk.with_extra_env(rendered, {"BURST_COUNT": "5", "IDLE_MS": "60000"})
+        docs = list(yaml.safe_load_all(rendered))
+        job = next(d for d in docs if d["kind"] == "Job")
+        env = {e["name"]: e.get("value") for e in job["spec"]["template"]["spec"]["containers"][0]["env"]}
+        self.assertEqual(env["BURST_COUNT"], "5")
+        self.assertEqual(env["IDLE_MS"], "60000")
+
+    def test_tier2_stealth_defaults_and_pause_wait_validation(self):
+        pr = computesdk.check_case(
+            "test-pause-resume",
+            {
+                "type": "computesdk",
+                "computesdk": {
+                    "benchmark": "pause-resume",
+                    "provider": "substrate",
+                    "install": {"substrate": {"sandbox-class": "gvisor"}},
+                },
+            },
+        )["computesdk"]
+        self.assertEqual((pr["iterations"], pr["concurrency"], pr["actor-cpu"], pr["actor-memory"]), (3, 1, "2", "2Gi"))
+
+        fs_api = computesdk.check_case(
+            "test-fs-api",
+            {
+                "type": "computesdk",
+                "computesdk": {
+                    "benchmark": "fs-api",
+                    "provider": "substrate",
+                    "install": {"substrate": {"sandbox-class": "gvisor"}},
+                },
+            },
+        )["computesdk"]
+        self.assertEqual((fs_api["iterations"], fs_api["concurrency"], fs_api["actor-cpu"], fs_api["actor-memory"]), (20, 1, "2", "4Gi"))
+
+        with_wait = computesdk.check_case(
+            "test-pr-wait",
+            self.valid_case(benchmark="pause-resume", iterations=2, concurrency=1, **{"pause-wait-ms": 5000}),
+        )
+        self.assertEqual(with_wait["computesdk"]["pause-wait-ms"], 5000)
+
+        with self.assertRaisesRegex(ValueError, "pause-wait-ms.*only valid"):
+            computesdk.check_case("bad-pr-wait", self.valid_case(benchmark="fs-api", **{"pause-wait-ms": 1000}))
+
+        with self.assertRaisesRegex(ValueError, "pause-wait-ms.*whole number >= 0"):
+            computesdk.check_case("neg-pr-wait", self.valid_case(benchmark="pause-resume", **{"pause-wait-ms": -1}))
+
+    def test_tier3_stealth_defaults_and_cpu_size_validation(self):
+        for size, (cpu, mem) in (("small", ("1", "2Gi")), ("medium", ("2", "4Gi")), ("large", ("4", "8Gi")), ("xlarge", ("8", "16Gi"))):
+            opts = computesdk.check_case(
+                f"cpu-{size}",
+                {
+                    "type": "computesdk",
+                    "computesdk": {
+                        "benchmark": "cpu",
+                        "provider": "substrate",
+                        "cpu-size": size,
+                        "install": {"substrate": {"sandbox-class": "gvisor"}},
+                    },
+                },
+            )["computesdk"]
+            self.assertEqual((opts["iterations"], opts["cpu-size"], opts["actor-cpu"], opts["actor-memory"]), (3, size, cpu, mem))
+
+        cpu_default = computesdk.check_case(
+            "cpu-default",
+            {
+                "type": "computesdk",
+                "computesdk": {
+                    "benchmark": "cpu",
+                    "provider": "substrate",
+                    "install": {"substrate": {"sandbox-class": "gvisor"}},
+                },
+            },
+        )["computesdk"]
+        self.assertEqual((cpu_default["cpu-size"], cpu_default["actor-cpu"], cpu_default["actor-memory"]), ("xlarge", "8", "16Gi"))
+
+        with self.assertRaisesRegex(ValueError, "cpu-size.*only valid"):
+            computesdk.check_case("bad-cpu-size-bench", self.valid_case(benchmark="oci-tti", **{"cpu-size": "small"}))
+
+        with self.assertRaisesRegex(ValueError, "cpu-size.*must be one of"):
+            computesdk.check_case("bad-cpu-size-val", self.valid_case(benchmark="cpu", **{"cpu-size": "giant"}))
+
+        ci = computesdk.check_case(
+            "ci-default",
+            {
+                "type": "computesdk",
+                "computesdk": {
+                    "benchmark": "ci-capabilities",
+                    "provider": "substrate",
+                    "install": {"substrate": {"sandbox-class": "gvisor"}},
+                },
+            },
+        )["computesdk"]
+        self.assertEqual((ci["iterations"], ci["actor-cpu"], ci["actor-memory"]), (1, "8", "16Gi"))
+
+        oci = computesdk.check_case(
+            "oci-default",
+            {
+                "type": "computesdk",
+                "computesdk": {
+                    "benchmark": "oci-tti",
+                    "provider": "substrate",
+                    "install": {"substrate": {"sandbox-class": "gvisor"}},
+                },
+            },
+        )["computesdk"]
+        self.assertEqual((oci["iterations"], oci["actor-cpu"], oci["actor-memory"]), (5, "2", "2Gi"))
+        self.assertEqual(computesdk.rootfs_image_for("oci-tti"), computesdk.UBUNTU_ROOTFS_IMAGE)
+        self.assertEqual(computesdk.rootfs_image_for("cpu"), computesdk.ROOTFS_IMAGE)
+
+        criu = computesdk.check_case(
+            "criu-default",
+            {
+                "type": "computesdk",
+                "computesdk": {
+                    "benchmark": "criu",
+                    "provider": "substrate",
+                    "install": {"substrate": {"sandbox-class": "microvm"}},
+                },
+            },
+        )["computesdk"]
+        self.assertEqual((criu["iterations"], criu["actor-cpu"], criu["actor-memory"]), (1, "2", "4Gi"))
+
 
 class RunComputesdk(unittest.TestCase):
     @classmethod
@@ -312,6 +502,425 @@ class RunComputesdk(unittest.TestCase):
             cluster_cfg = computesdk.cluster_config(name, checked)
             self.assertEqual(cluster_cfg.sandboxed_nodes, expected_nodes)
             self.assertEqual(cluster_cfg.sandboxed_machine_type, expected_machine)
+
+    def test_tier1_stealth_plans(self):
+        cases = (
+            ("burst-survival", "substrate/burst-survival.bench.ts", "/app/results/sandbox_burst_survival/latest.json"),
+            ("rootfs", "substrate/rootfs.bench.ts", "/app/results/sandbox_rootfs/latest.json"),
+            ("fs-io", "substrate/fs-io.bench.ts", "/app/results/sandbox_fs_io/latest.json"),
+            ("os-capabilities", "substrate/os-capabilities.bench.ts", "/app/results/os_capabilities/latest.json"),
+            ("cpu-burst", "substrate/cpu-burst.bench.ts", "/app/results/sandbox_cpu_burst/latest.json"),
+            ("burst-tti-1k", "substrate/burst-tti-1k.bench.ts", "/app/results/sandbox_burst_tti_1k/latest.json"),
+        )
+        for bench, expected_file, expected_result in cases:
+            base_env = {"BURST_COUNT": "10", "IDLE_MS": "5000"} if "burst" in bench else {}
+            cmd, env, svg_cmd, result_src, svg_src, extra_info = self.mod.build_benchmark_plan(
+                bench, "substrate", "3", "1", base_env, app_dir=Path("/app")
+            )
+            self.assertEqual(cmd[:5], ["pnpm", "exec", "tsx", "packages/benchsdk-runner/dist/bin.js", "run"])
+            self.assertEqual(cmd[5], expected_file)
+            self.assertIn("--dry-run", cmd)
+            self.assertIsNone(svg_cmd)
+            self.assertIsNone(svg_src)
+            self.assertEqual(result_src, Path(expected_result))
+            self.assertEqual(extra_info["benchmark_name"], bench)
+            if bench == "burst-tti-1k":
+                self.assertEqual(env["NODE_OPTIONS"], "--no-warnings --max-old-space-size=12288")
+                self.assertEqual(env["SUBSTRATE_SKIP_EGRESS_POLICY"], "1")
+                self.assertEqual(env["SUBSTRATE_READY_TIMEOUT_MS"], "240000")
+            if "burst" in bench:
+                self.assertEqual(extra_info["burst_count"], "10")
+                self.assertEqual(extra_info["idle_ms"], "5000")
+
+    def test_generate_stats_csv_for_tier1_stealth(self):
+        samples = {
+            "burst-survival": (
+                {
+                    "results": [{
+                        "provider": "substrate",
+                        "compositeScore": 98.5,
+                        "successRate": 1.0,
+                        "summary": {
+                            "alivePct": {"median": 100},
+                            "ttiMedianMs": {"median": 450},
+                            "ttiMaxMs": {"median": 620},
+                            "burstCreateWallClockMs": {"median": 630},
+                            "livenessMs": {"median": 120},
+                            "destroyMs": {"median": 80},
+                        },
+                    }]
+                },
+                [{"provider": "substrate", "composite_score": "98.5", "alive_pct_median": "100", "tti_median_ms": "450"}],
+            ),
+            "rootfs": (
+                {
+                    "results": [{
+                        "provider": "substrate",
+                        "compositeScore": 84.2,
+                        "successRate": 1.0,
+                        "summary": {
+                            "createMs": {"median": 410},
+                            "seqWriteMBps": {"median": 320.5},
+                            "seqReadMBps": {"median": 910.0},
+                            "smallFileOpsPerSec": {"median": 215.4},
+                            "destroyMs": {"median": 55},
+                        },
+                    }]
+                },
+                [{"provider": "substrate", "seq_write_mbps_median": "320.5", "seq_read_mbps_median": "910.0"}],
+            ),
+            "fs-io": (
+                {
+                    "results": [
+                        {
+                            "provider": "substrate",
+                            "mode": "default",
+                            "compositeScore": 77.1,
+                            "successRate": 1.0,
+                            "summary": {
+                                "totalMs": {"median": 1200, "p95": 1300, "p99": 1350},
+                                "concurrentReadsQps": {"median": 4200},
+                            },
+                        },
+                        {
+                            "provider": "substrate",
+                            "mode": "fsync",
+                            "compositeScore": 61.4,
+                            "successRate": 1.0,
+                            "summary": {
+                                "totalMs": {"median": 3100, "p95": 3300, "p99": 3400},
+                                "concurrentReadsQps": {"median": 3900},
+                            },
+                        },
+                    ]
+                },
+                [
+                    {"provider": "substrate", "mode": "default", "total_ms_median": "1200", "concurrent_reads_qps_median": "4200"},
+                    {"provider": "substrate", "mode": "fsync", "total_ms_median": "3100", "concurrent_reads_qps_median": "3900"},
+                ],
+            ),
+            "os-capabilities": (
+                {
+                    "results": [{
+                        "provider": "substrate",
+                        "compositeScore": 68.5,
+                        "successRate": 1.0,
+                        "summary": {
+                            "capabilityScore": {"median": 68.5},
+                            "passCount": {"median": 18},
+                            "warnCount": {"median": 3},
+                            "failCount": {"median": 7},
+                            "preflightMs": {"median": 2400},
+                        },
+                        "meta": {"dockerdReady": False},
+                    }]
+                },
+                [{"provider": "substrate", "capability_score_median": "68.5", "dockerd_ready": "False", "pass_count_median": "18"}],
+            ),
+            "cpu-burst": (
+                {
+                    "results": [{
+                        "provider": "substrate",
+                        "compositeScore": 60.0,
+                        "successRate": 1.0,
+                        "summary": {"burstHeadroom": {"median": 1.02, "p95": 1.05}},
+                        "meta": {"effectiveCores": 1.02, "burstDetected": False},
+                    }]
+                },
+                [{"provider": "substrate", "burst_headroom_median": "1.02", "effective_cores": "1.02", "burst_detected": "False"}],
+            ),
+            "burst-tti-1k": (
+                {
+                    "results": [{
+                        "provider": "substrate",
+                        "compositeScore": 95.4,
+                        "successRate": 1.0,
+                        "summary": {
+                            "readyPct": {"median": 99.8},
+                            "alivePct": {"median": 99.8},
+                            "ttiMedianMs": {"median": 1400},
+                            "ttiP95Ms": {"median": 3200},
+                            "ttiP99Ms": {"median": 4900},
+                            "ttiMaxMs": {"median": 6100},
+                            "burstCreateWallClockMs": {"median": 6500},
+                            "livenessMs": {"median": 950},
+                            "destroyMs": {"median": 4200},
+                        },
+                    }]
+                },
+                [{"provider": "substrate", "ready_pct_median": "99.8", "alive_pct_median": "99.8", "tti_p99_ms": "4900"}],
+            ),
+        }
+
+        for bench, (payload, expected_rows) in samples.items():
+            with tempfile.TemporaryDirectory() as tmp:
+                src = Path(tmp) / "results.json"
+                out = Path(tmp) / "computesdk_stats.csv"
+                src.write_text(json.dumps(payload))
+                self.mod.generate_stats_csv(bench, src, out)
+                with out.open() as f:
+                    rows = list(csv.DictReader(f))
+            self.assertEqual(len(rows), len(expected_rows), bench)
+            for row, expected in zip(rows, expected_rows):
+                for key, val in expected.items():
+                    self.assertEqual(row[key], val, f"{bench}.{key}")
+
+    def test_shipped_tier1_stealth_scenarios_load(self):
+        from scenario_runner.scenarios.file import SCENARIOS_FILE, load_scenarios
+
+        scenarios = load_scenarios(SCENARIOS_FILE)
+        expected = {
+            "burst-survival": ("burst-survival", 3, 1, "2", "2Gi", 1, 1),
+            "rootfs": ("rootfs", 2, 1, "2", "2Gi", 1, 1),
+            "fs-io": ("fs-io", 3, 1, "2", "2Gi", 1, 1),
+            "os-capabilities": ("os-capabilities", 3, 1, "2", "2Gi", 1, 1),
+            "cpu-burst": ("cpu-burst", 5, 1, "1", "2Gi", 1, 1),
+            "burst-tti-1k": ("burst-tti-1k", 1, 1, "100m", "256Mi", 10, 0),
+        }
+        for name, (bench, iters, conc, cpu, mem, nodes, warmups) in expected.items():
+            self.assertIn(name, scenarios.cases)
+            checked = computesdk.check_case(name, scenarios.cases[name])
+            self.assertEqual(checked["repeats"]["warmups"], warmups)
+            opts = checked["computesdk"]
+            self.assertEqual(opts["benchmark"], bench)
+            self.assertEqual(opts["provider"], "substrate")
+            self.assertEqual(opts["iterations"], iters)
+            self.assertEqual(opts["concurrency"], conc)
+            self.assertEqual(opts["actor-cpu"], cpu)
+            self.assertEqual(opts["actor-memory"], mem)
+            cluster_cfg = computesdk.cluster_config(name, checked)
+            self.assertEqual(cluster_cfg.sandboxed_nodes, nodes)
+            self.assertEqual(cluster_cfg.sandboxed_machine_type, "c3-standard-22")
+
+    def test_tier2_stealth_plans_csv_and_scenarios(self):
+        from scenario_runner.scenarios.file import SCENARIOS_FILE, load_scenarios
+
+        cmd, _env, svg_cmd, result_src, svg_src, extra_info = self.mod.build_benchmark_plan(
+            "pause-resume", "substrate", "3", "1", {"BENCH_PAUSE_WAIT_MS": "2000"}, app_dir=Path("/app")
+        )
+        self.assertEqual(cmd[5], "substrate/pause-resume.bench.ts")
+        self.assertIsNone(svg_cmd)
+        self.assertIsNone(svg_src)
+        self.assertEqual(result_src, Path("/app/results/sandbox_pause_resume/latest.json"))
+        self.assertEqual(extra_info["pause_wait_ms"], "2000")
+
+        cmd, _env, svg_cmd, result_src, svg_src, _extra = self.mod.build_benchmark_plan(
+            "fs-api", "substrate", "20", "1", {}, app_dir=Path("/app")
+        )
+        self.assertEqual(cmd[5], "substrate/fs-api.bench.ts")
+        self.assertEqual(result_src, Path("/app/results/sandbox_fs_api/latest.json"))
+
+        pr_payload = {
+            "results": [{
+                "provider": "substrate",
+                "compositeScore": 94.2,
+                "successRate": 1.0,
+                "pauseSupported": True,
+                "pauseModel": "native",
+                "sameBox": True,
+                "summary": {
+                    "createMs": {"median": 410},
+                    "pauseMs": {"median": 650, "p95": 720},
+                    "resumeMs": {"median": 280, "p95": 340},
+                    "destroyMs": {"median": 90},
+                    "totalMs": {"median": 1520},
+                },
+            }]
+        }
+        fs_api_payload = {
+            "results": [
+                {
+                    "provider": "substrate",
+                    "fileSize": "40k",
+                    "compositeScore": 155.0,
+                    "successRate": 1.0,
+                    "summary": {
+                        "size40kWriteMs": {"median": 12},
+                        "size40kReadMs": {"median": 8},
+                        "size40kDeleteMs": {"median": 5},
+                        "size40kMs": {"median": 25, "p95": 30},
+                    },
+                    "meta": {"maxFileBytes": 134217728, "breakReason": "ok"},
+                },
+                {
+                    "provider": "substrate",
+                    "fileSize": "1m",
+                    "compositeScore": 155.0,
+                    "successRate": 1.0,
+                    "summary": {
+                        "size1mWriteMs": {"median": 45},
+                        "size1mReadMs": {"median": 32},
+                        "size1mDeleteMs": {"median": 6},
+                        "size1mMs": {"median": 83, "p95": 95},
+                    },
+                    "meta": {"maxFileBytes": 134217728, "breakReason": "ok"},
+                },
+            ]
+        }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pr_src = Path(tmp) / "pr.json"
+            pr_out = Path(tmp) / "pr.csv"
+            pr_src.write_text(json.dumps(pr_payload))
+            self.mod.generate_stats_csv("pause-resume", pr_src, pr_out)
+            with pr_out.open() as f:
+                pr_rows = list(csv.DictReader(f))
+            self.assertEqual(len(pr_rows), 1)
+            self.assertEqual(pr_rows[0]["pause_supported"], "True")
+            self.assertEqual(pr_rows[0]["pause_model"], "native")
+            self.assertEqual(pr_rows[0]["same_box"], "True")
+            self.assertEqual(pr_rows[0]["pause_ms_median"], "650")
+            self.assertEqual(pr_rows[0]["resume_ms_median"], "280")
+
+            fs_src = Path(tmp) / "fs.json"
+            fs_out = Path(tmp) / "fs.csv"
+            fs_src.write_text(json.dumps(fs_api_payload))
+            self.mod.generate_stats_csv("fs-api", fs_src, fs_out)
+            with fs_out.open() as f:
+                fs_rows = list(csv.DictReader(f))
+            self.assertEqual(len(fs_rows), 2)
+            self.assertEqual(fs_rows[0]["file_size"], "40k")
+            self.assertEqual(fs_rows[0]["rt_ms_median"], "25")
+            self.assertEqual(fs_rows[1]["file_size"], "1m")
+            self.assertEqual(fs_rows[1]["write_ms_median"], "45")
+            self.assertEqual(fs_rows[1]["break_reason"], "ok")
+
+        scenarios = load_scenarios(SCENARIOS_FILE)
+        for name, expected_iters, expected_mem in (("pause-resume", 3, "2Gi"), ("fs-api", 20, "4Gi")):
+            self.assertIn(name, scenarios.cases)
+            checked = computesdk.check_case(name, scenarios.cases[name])
+            opts = checked["computesdk"]
+            self.assertEqual(opts["benchmark"], name)
+            self.assertEqual(opts["iterations"], expected_iters)
+            self.assertEqual(opts["actor-memory"], expected_mem)
+            cluster_cfg = computesdk.cluster_config(name, checked)
+            self.assertEqual(cluster_cfg.sandboxed_nodes, 1)
+            self.assertEqual(cluster_cfg.sandboxed_machine_type, "c3-standard-22")
+
+    def test_tier3_stealth_plans_csv_and_scenarios(self):
+        from scenario_runner.scenarios.file import SCENARIOS_FILE, load_scenarios
+
+        for bench, expected_file, expected_res in (
+            ("cpu", "substrate/cpu.bench.ts", "/app/results/sandbox_cpu/latest.json"),
+            ("ci-capabilities", "substrate/ci-capabilities.bench.ts", "/app/results/sandbox_ci_capabilities/latest.json"),
+            ("oci-tti", "substrate/oci-tti.bench.ts", "/app/results/oci_tti/latest.json"),
+            ("criu", "substrate/criu.bench.ts", "/app/results/sandbox_criu/latest.json"),
+        ):
+            base_env = {"SUBSTRATE_CPU_SIZE": "large"} if bench == "cpu" else {}
+            cmd, _env, svg_cmd, result_src, svg_src, extra_info = self.mod.build_benchmark_plan(
+                bench, "substrate", "3", "1", base_env, app_dir=Path("/app")
+            )
+            self.assertEqual(cmd[5], expected_file)
+            self.assertIsNone(svg_cmd)
+            self.assertIsNone(svg_src)
+            self.assertEqual(result_src, Path(expected_res))
+            if bench == "cpu":
+                self.assertEqual(extra_info["cpu_size"], "large")
+
+        samples = {
+            "cpu": (
+                {
+                    "size": "xlarge",
+                    "results": [{
+                        "provider": "substrate",
+                        "size": "xlarge",
+                        "compositeScore": 88.4,
+                        "successRate": 1.0,
+                        "summary": {
+                            "singleCoreMBps": {"median": 1650},
+                            "multiCoreMBps": {"median": 12400},
+                            "multiCorePerVcpuMBps": {"median": 1550},
+                            "scalingFactor": {"median": 7.5},
+                            "vcpus": {"median": 8},
+                            "singleMs": {"median": 2600},
+                            "multiMs": {"median": 1380},
+                        },
+                    }]
+                },
+                {"provider": "substrate", "size": "xlarge", "multi_core_mbps_median": "12400", "scaling_factor_median": "7.5"},
+            ),
+            "ci-capabilities": (
+                {
+                    "results": [{
+                        "provider": "substrate",
+                        "features": {
+                            "create": {"passed": True},
+                            "exec": {"passed": True},
+                            "dockerd": {"passed": True},
+                            "deadline": {"passed": False, "error": "deadline not honored"},
+                        },
+                    }]
+                },
+                {"provider": "substrate", "checks_passed": "3", "checks_total": "4", "checks_passed_pct": "75", "dockerd_passed": "True", "deadline_passed": "False", "failed_checks": "deadline"},
+            ),
+            "oci-tti": (
+                {
+                    "results": [{
+                        "provider": "substrate",
+                        "mechanism": "template",
+                        "compositeScore": 92.1,
+                        "successRate": 1.0,
+                        "summary": {
+                            "ttiMs": {"median": 420, "p95": 510, "p99": 550},
+                            "createMs": {"median": 380},
+                            "markerMs": {"median": 40},
+                            "destroyMs": {"median": 70},
+                        },
+                    }]
+                },
+                {"provider": "substrate", "mechanism": "template", "tti_median_ms": "420", "marker_ms_median": "40"},
+            ),
+            "criu": (
+                {
+                    "results": [{
+                        "provider": "substrate",
+                        "features": {
+                            "create": {"passed": True},
+                            "kernel": {"passed": True},
+                            "memory_preserved": {"passed": True},
+                            "cross_box_memory": {"passed": False, "error": "restore failed"},
+                        },
+                    }]
+                },
+                {"provider": "substrate", "checks_passed": "3", "checks_total": "4", "criu_supported": "False", "failed_checks": "cross_box_memory"},
+            ),
+        }
+        for bench, (payload, expected_fields) in samples.items():
+            with tempfile.TemporaryDirectory() as tmp:
+                src = Path(tmp) / f"{bench}.json"
+                out = Path(tmp) / f"{bench}.csv"
+                src.write_text(json.dumps(payload))
+                self.mod.generate_stats_csv(bench, src, out)
+                with out.open() as f:
+                    rows = list(csv.DictReader(f))
+            self.assertEqual(len(rows), 1, bench)
+            for k, v in expected_fields.items():
+                self.assertEqual(rows[0][k], v, f"{bench}.{k}")
+
+        scenarios = load_scenarios(SCENARIOS_FILE)
+        for size, (cpu, mem) in (("small", ("1", "2Gi")), ("medium", ("2", "4Gi")), ("large", ("4", "8Gi")), ("xlarge", ("8", "16Gi"))):
+            name = f"cpu-{size}"
+            self.assertIn(name, scenarios.cases)
+            checked = computesdk.check_case(name, scenarios.cases[name])
+            opts = checked["computesdk"]
+            self.assertEqual((opts["benchmark"], opts["cpu-size"], opts["actor-cpu"], opts["actor-memory"]), ("cpu", size, cpu, mem))
+
+        ci_gvisor = computesdk.check_case("ci-capabilities-gvisor", scenarios.cases["ci-capabilities-gvisor"])
+        self.assertEqual(ci_gvisor["computesdk"]["install"]["substrate"]["sandbox-class"], "gvisor")
+        self.assertEqual(computesdk.cluster_config("ci-capabilities-gvisor", ci_gvisor).sandboxed_machine_type, "c3-standard-22")
+
+        ci_microvm = computesdk.check_case("ci-capabilities-microvm", scenarios.cases["ci-capabilities-microvm"])
+        self.assertEqual(ci_microvm["computesdk"]["install"]["substrate"]["sandbox-class"], "microvm")
+        ci_microvm_cluster = computesdk.cluster_config("ci-capabilities-microvm", ci_microvm)
+        self.assertTrue(ci_microvm_cluster.nested_virtualization)
+        self.assertEqual(ci_microvm_cluster.sandboxed_machine_type, "c2-standard-30")
+
+        oci = computesdk.check_case("oci-tti", scenarios.cases["oci-tti"])
+        self.assertEqual((oci["computesdk"]["benchmark"], oci["computesdk"]["iterations"]), ("oci-tti", 5))
+
+        criu = computesdk.check_case("criu", scenarios.cases["criu"])
+        self.assertEqual(criu["computesdk"]["install"]["substrate"]["sandbox-class"], "microvm")
+        self.assertTrue(computesdk.cluster_config("criu", criu).nested_virtualization)
 
 
 class RenderApiAndAccessPolicy(unittest.TestCase):

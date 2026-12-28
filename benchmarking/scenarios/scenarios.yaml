@@ -941,6 +941,301 @@ cases:
               sandboxed-nodes: 120
               sandboxed-machine-type: c3-standard-88
 
+  # ComputeSDK Stealth — Sandbox Burst Survival: launches a burst of
+  # sandboxes concurrently, holds them idle for 60s, verifies liveness on all
+  # survivors, and destroys them.
+  burst-survival:
+    repeats:
+      count: 1
+      warmups: 1
+    computesdk:
+      benchmark: burst-survival
+      provider: substrate
+      iterations: 3
+      concurrency: 1
+      burst-count: 5
+      idle-ms: 60000
+      install:
+        substrate:
+          sandbox-class: gvisor
+          podcert:
+            workers-per-signer: 16
+            kube-api-qps: 200
+            kube-api-burst: 400
+      infra:
+        cluster:
+          sandboxed-nodes: 1
+          sandboxed-machine-type: c3-standard-22
+
+  # ComputeSDK Stealth — Sandbox Rootfs: measures root disk sequential
+  # write/read throughput (256 MiB), 100x64 KiB small-file ops, and POSIX
+  # filesystem probes.
+  rootfs:
+    repeats:
+      count: 1
+      warmups: 1
+    computesdk:
+      benchmark: rootfs
+      provider: substrate
+      iterations: 2
+      concurrency: 1
+      install:
+        substrate:
+          sandbox-class: gvisor
+      infra:
+        cluster:
+          sandboxed-nodes: 1
+          sandboxed-machine-type: c3-standard-22
+
+  # ComputeSDK Stealth — Sandbox Filesystem I/O: runs the deterministic
+  # SQLite suite inside a sandbox across default (WAL), fsync (FULL), and large
+  # (50k-row) modes.
+  fs-io:
+    repeats:
+      count: 1
+      warmups: 1
+    computesdk:
+      benchmark: fs-io
+      provider: substrate
+      iterations: 3
+      concurrency: 1
+      install:
+        substrate:
+          sandbox-class: gvisor
+      infra:
+        cluster:
+          sandboxed-nodes: 1
+          sandboxed-machine-type: c3-standard-22
+
+  # ComputeSDK Stealth — Sandbox OS Capabilities: runs docker-preflight.sh
+  # inside a sandbox to probe namespaces, cgroups, devices, overlayfs, sysctls,
+  # capabilities, syscalls, and egress reachability.
+  os-capabilities:
+    repeats:
+      count: 1
+      warmups: 1
+    computesdk:
+      benchmark: os-capabilities
+      provider: substrate
+      iterations: 3
+      concurrency: 1
+      install:
+        substrate:
+          sandbox-class: gvisor
+      infra:
+        cluster:
+          sandboxed-nodes: 1
+          sandboxed-machine-type: c3-standard-22
+
+  # ComputeSDK Stealth — Sandbox CPU Burst: over-tasks a 1 vCPU / 2 GiB
+  # sandbox with worker threads to measure CPU delivery and burst headroom.
+  cpu-burst:
+    repeats:
+      count: 1
+      warmups: 1
+    computesdk:
+      benchmark: cpu-burst
+      provider: substrate
+      iterations: 5
+      concurrency: 1
+      actor-cpu: "1"
+      actor-memory: 2Gi
+      install:
+        substrate:
+          sandbox-class: gvisor
+      infra:
+        cluster:
+          sandboxed-nodes: 1
+          sandboxed-machine-type: c3-standard-22
+
+  # ComputeSDK Stealth — Sandbox Burst TTI 1k: launches 1,000 sandboxes
+  # in one concurrent wave, runs `node -v`, holds the full fleet for 60s, runs
+  # liveness checks across all boxes, and tears them down.
+  burst-tti-1k:
+    repeats:
+      count: 1
+      warmups: 0
+    computesdk:
+      benchmark: burst-tti-1k
+      provider: substrate
+      iterations: 1
+      concurrency: 1
+      burst-count: 1000
+      idle-ms: 60000
+      actor-cpu: "100m"
+      actor-memory: 256Mi
+      install:
+        substrate:
+          sandbox-class: gvisor
+          podcert:
+            workers-per-signer: 16
+            kube-api-qps: 200
+            kube-api-burst: 400
+      infra:
+        cluster:
+          sandboxed-nodes: 10
+          sandboxed-machine-type: c3-standard-22
+
+  # ComputeSDK Stealth — Sandbox Pause Resume: creates a sandbox,
+  # writes a marker file via FileSystemService, suspends the running actor
+  # (SuspendEnvironment), resumes the same actor, and verifies the marker and
+  # box identity survived.
+  pause-resume:
+    repeats:
+      count: 1
+      warmups: 1
+    computesdk:
+      benchmark: pause-resume
+      provider: substrate
+      iterations: 3
+      concurrency: 1
+      install:
+        substrate:
+          sandbox-class: gvisor
+      infra:
+        cluster:
+          sandboxed-nodes: 1
+          sandboxed-machine-type: c3-standard-22
+
+  # ComputeSDK Stealth — Sandbox Filesystem API Throughput: sweeps
+  # write/read/verify/delete across 40 KiB, 1 MiB, 16 MiB, 64 MiB, and 128 MiB
+  # payloads (4 rounds x 5 sizes = 20 tasks) over gRPC FileSystemService.
+  fs-api:
+    repeats:
+      count: 1
+      warmups: 1
+    computesdk:
+      benchmark: fs-api
+      provider: substrate
+      iterations: 20
+      concurrency: 1
+      actor-memory: 4Gi
+      install:
+        substrate:
+          sandbox-class: gvisor
+      infra:
+        cluster:
+          sandboxed-nodes: 1
+          sandboxed-machine-type: c3-standard-22
+
+  # ComputeSDK Stealth — Sandbox CPU: measures single-core and all-core
+  # SHA-256 throughput across the four ComputeSDK market size tiers
+  # (small 1c/2G, medium 2c/4G, large 4c/8G, xlarge 8c/16G).
+  cpu:
+    repeats:
+      count: 1
+      warmups: 1
+    computesdk:
+      benchmark: cpu
+      provider: substrate
+      iterations: 3
+      concurrency: 1
+      install:
+        substrate:
+          sandbox-class: gvisor
+      infra:
+        cluster:
+          sandboxed-nodes: 1
+          sandboxed-machine-type: c3-standard-22
+    variants:
+      small:
+        computesdk:
+          cpu-size: small
+          actor-cpu: "1"
+          actor-memory: 2Gi
+      medium:
+        computesdk:
+          cpu-size: medium
+          actor-cpu: "2"
+          actor-memory: 4Gi
+      large:
+        computesdk:
+          cpu-size: large
+          actor-cpu: "4"
+          actor-memory: 8Gi
+      xlarge:
+        computesdk:
+          cpu-size: xlarge
+          actor-cpu: "8"
+          actor-memory: 16Gi
+
+  # ComputeSDK Stealth — Sandbox CI Capabilities: probes exec semantics,
+  # reconnect, concurrent/detached exec, egress, git, 4c/8G/16G floor, dockerd +
+  # container checks, and instance deadline. Variants cover gVisor and microVM.
+  # It holds two 8-CPU sandboxes at once, more than a c2-standard-16 has room for.
+  ci-capabilities:
+    repeats:
+      count: 1
+      warmups: 0
+    computesdk:
+      benchmark: ci-capabilities
+      provider: substrate
+      iterations: 1
+      concurrency: 1
+      actor-cpu: "8"
+      actor-memory: 16Gi
+    variants:
+      gvisor:
+        computesdk:
+          install:
+            substrate:
+              sandbox-class: gvisor
+          infra:
+            cluster:
+              sandboxed-nodes: 1
+              sandboxed-machine-type: c3-standard-22
+      microvm:
+        computesdk:
+          install:
+            substrate:
+              sandbox-class: microvm
+          infra:
+            cluster:
+              sandboxed-nodes: 1
+              sandboxed-machine-type: c2-standard-30
+              nested-virtualization: true
+
+  # ComputeSDK Stealth — OCI Boot TTI: measures create -> `cat /etc/os-release`
+  # on the stock ubuntu:24.04 reference rootfs image (computesdk-bench-ubuntu-rootfs).
+  oci-tti:
+    repeats:
+      count: 1
+      warmups: 1
+    computesdk:
+      benchmark: oci-tti
+      provider: substrate
+      iterations: 5
+      concurrency: 1
+      install:
+        substrate:
+          sandbox-class: gvisor
+      infra:
+        cluster:
+          sandboxed-nodes: 1
+          sandboxed-machine-type: c3-standard-22
+
+  # ComputeSDK Stealth — Sandbox CRIU: probes in-guest CRIU process
+  # checkpoint/restore and cross-box restore. Runs on microVM because gVisor
+  # does not support CRIU.
+  criu:
+    repeats:
+      count: 1
+      warmups: 0
+    computesdk:
+      benchmark: criu
+      provider: substrate
+      iterations: 1
+      concurrency: 1
+      actor-cpu: "2"
+      actor-memory: 4Gi
+      install:
+        substrate:
+          sandbox-class: microvm
+      infra:
+        cluster:
+          sandboxed-nodes: 1
+          nested-virtualization: true
+
   # The scenario-runner's Terraform path on infra/clusters/dummy, which creates
   # no GCP resources and so has nothing to benchmark on.
   dummy:
