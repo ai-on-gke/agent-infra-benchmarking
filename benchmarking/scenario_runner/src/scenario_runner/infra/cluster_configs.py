@@ -51,6 +51,24 @@ MOCK_LLM_POOL = {
     "labels": {"benchmarking-mock-llm": "true"},
     "taints": [{"key": "benchmarking-mock-llm", "value": "true", "effect": "NO_SCHEDULE"}],
 }
+SYSTEM_INFRA_LABEL = "ate.dev/workloadType"
+
+
+def system_infra_pool(name: str, machine_type: str) -> dict:
+    return {
+        "name": name,
+        "machine_type": machine_type,
+        "labels": {SYSTEM_INFRA_LABEL: name},
+        "taints": [{"key": SYSTEM_INFRA_LABEL, "value": name, "effect": "NO_SCHEDULE"}],
+    }
+
+
+# The pools substrate's --cordon-system-infra-components pins its control
+# plane to by their label, postgres alone on its own.
+SYSTEM_INFRA_POOLS = [
+    system_infra_pool("ate-system-infra", "c2-standard-16"),
+    system_infra_pool("ate-postgres", "c2-standard-8"),
+]
 
 
 @dataclass(frozen=True)
@@ -157,6 +175,12 @@ class ClusterConfig:
         return self.nested_virtualization or self.sandboxed_machine_type.endswith("-metal")
 
     @property
+    def cordons_system_infra(self) -> bool:
+        """Whether substrate is installed with its control plane on pools of
+        its own, which only a cluster that has them can."""
+        return False
+
+    @property
     def name(self) -> str:
         """The config's directory in infra/clusters/."""
         return self.CONFIG.name
@@ -197,10 +221,12 @@ class CommonCluster(ClusterConfig):
 
     CONFIGURATION: ClassVar[str] = "common"
     CONFIG: ClassVar[Path] = CLUSTERS_DIR / "common"
-    INPUTS: ClassVar[tuple[str, ...]] = (*ClusterConfig.INPUTS, "default_machine_type")
+    INPUTS: ClassVar[tuple[str, ...]] = (*ClusterConfig.INPUTS, "default_machine_type", "system_infra_pools")
 
     # The config's own default, c2-standard-16, unless set.
     default_machine_type: str | None = None
+    # SYSTEM_INFRA_POOLS, off the default pool and the workers'.
+    system_infra_pools: bool = False
 
     def __post_init__(self) -> None:
         super().__post_init__()
@@ -208,11 +234,22 @@ class CommonCluster(ClusterConfig):
             isinstance(self.default_machine_type, str) and self.default_machine_type
         ):
             raise ValueError(f"`default-machine-type` must be a non-empty string, got {self.default_machine_type!r}")
+        if not isinstance(self.system_infra_pools, bool):
+            raise ValueError(f"`system-infra-pools` must be true or false, got {self.system_infra_pools!r}")
+
+    @property
+    def cordons_system_infra(self) -> bool:
+        return self.system_infra_pools
+
+    def additional_pools(self) -> list[dict]:
+        return list(SYSTEM_INFRA_POOLS) if self.system_infra_pools else []
 
     def variables(self, execution: Execution) -> dict:
         variables = {**self.sandboxed_pool(execution.zone), "bucket_force_destroy": True}
         if self.default_machine_type:
             variables["default_machine_type"] = self.default_machine_type
+        if self.additional_pools():
+            variables["additional_node_pools"] = self.additional_pools()
         if execution.image_repository is not None:
             variables["image_repository"] = execution.image_repository
         if execution.substrate_version is not None:
@@ -235,8 +272,8 @@ class MockLlmCluster(CommonCluster):
 
     CONFIGURATION: ClassVar[str] = "mock-llm"
 
-    def variables(self, execution: Execution) -> dict:
-        return {**super().variables(execution), "additional_node_pools": [MOCK_LLM_POOL]}
+    def additional_pools(self) -> list[dict]:
+        return [*super().additional_pools(), MOCK_LLM_POOL]
 
 
 @dataclass(frozen=True)

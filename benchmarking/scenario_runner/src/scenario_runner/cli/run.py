@@ -757,7 +757,7 @@ def run_on_own_infra(args: argparse.Namespace, cases: dict[str, dict]) -> list[s
                     agent_sandbox.install(cluster)
                 elif control_plane(case) == SUBSTRATE:
                     builder.renew_logins()
-                    substrate.install(cluster, sandbox_class(case) == "microvm")
+                    substrate.install(cluster, sandbox_class(case) == "microvm", config.cordons_system_infra)
                     substrate.tune_podcert(cluster, podcert(case))
                 yield cluster
             finally:

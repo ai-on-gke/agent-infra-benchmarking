@@ -101,6 +101,24 @@ class Variables(unittest.TestCase):
         self.assertEqual([pool["labels"] for pool in pools], [{"benchmarking-mock-llm": "true"}])
         self.assertEqual(variables, CommonCluster(sandboxed_nodes=2).variables(EXECUTION))
 
+    def test_system_infra_pools_are_labeled_and_tainted_for_the_cordoned_install(self):
+        self.assertIs(CommonCluster().cordons_system_infra, False)
+        self.assertIs(DummyCluster().cordons_system_infra, False)
+        config = CommonCluster.from_yaml({"system-infra-pools": True})
+        self.assertIs(config.cordons_system_infra, True)
+        pools = config.variables(EXECUTION)["additional_node_pools"]
+        self.assertEqual([pool["name"] for pool in pools], ["ate-system-infra", "ate-postgres"])
+        for pool in pools:
+            self.assertEqual(pool["labels"], {"ate.dev/workloadType": pool["name"]})
+            taint = {"key": "ate.dev/workloadType", "value": pool["name"], "effect": "NO_SCHEDULE"}
+            self.assertEqual(pool["taints"], [taint])
+        with self.assertRaisesRegex(ValueError, "`system-infra-pools` must be true or false"):
+            CommonCluster.from_yaml({"system-infra-pools": "yes"})
+
+    def test_mock_llm_keeps_its_pool_beside_the_system_infra_ones(self):
+        pools = MockLlmCluster(system_infra_pools=True).variables(EXECUTION)["additional_node_pools"]
+        self.assertEqual([pool["name"] for pool in pools], ["ate-system-infra", "ate-postgres", "mock-llm"])
+
     def test_a_cloud_run_job_puts_its_clusters_in_its_network_with_an_internal_endpoint(self):
         variables = CommonCluster().variables(EXECUTION)
         self.assertEqual(variables["existing_network"], {"network": "n", "subnetwork": "s"})
